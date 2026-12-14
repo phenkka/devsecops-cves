@@ -69,6 +69,10 @@ def setup_request():
         get_policy=AsyncMock(return_value={"conditions": {"items": []}}),
         get_cve_list=lambda conditions: conditions["items"],
         find_vulnerable_dependencies=AsyncMock(return_value=[]),
+        get_dependency=AsyncMock(return_value={
+            "pk": 715, "name": "opentelemetry.api", "version": "1.9.0",
+            "purl": "pkg:nuget/opentelemetry.api@1.9.0", "language": {"pk": "C#"},
+        }),
         records=SimpleNamespace(get_record=AsyncMock(return_value=None)),
         advisories=SimpleNamespace(github_advisories=AsyncMock(return_value=[]),
                                   osv_records=AsyncMock(return_value=[])),

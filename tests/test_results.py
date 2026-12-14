@@ -45,7 +45,11 @@ def test_returns_ready_alert_on_repeated_reads(client, redis_client, record):
     second = client.get(f"/cves/{REQUEST_ID}")
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json()
-    assert first.json()["alert"] == alert
+    assert first.json()["alert"] == {
+        "policy_id": 3,
+        "cves": [{"cve": "CVE-2026-40894", "lookup_status": "unconfirmed",
+                  "issues": ["Unknown coordinates"], "sources": {}, "matches": []}],
+    }
     assert datetime.fromisoformat(first.json()["completed_at"]).minute == 1
     redis_client.delete.assert_not_called()
     redis_client.srem.assert_not_called()
@@ -97,3 +101,115 @@ def test_both_routes_are_documented(client):
     assert "/cves" in spec["paths"]
     assert "/cves/{request_id}" in spec["paths"]
     assert "ready" in spec["components"]["schemas"]["RequestStatus"]["enum"]
+
+
+def test_ready_output_identifies_each_cve_project_version_package_and_location(client, record):
+    from copy import deepcopy
+    from pathlib import Path
+    from service.funcs.prepare_alert import prepare_alert
+    fixture = json.loads((Path(__file__).parents[1] / "dev" / "discovery.json").read_text())
+    first = {
+        "dependency": {**fixture["packages"][0], "authors": [{"name": "unneeded"}]},
+        "project": fixture["findings"][0]["project"],
+        "files": [{"path": "src/Orders/Orders.csproj", "url": "https://git.example.test/orders/Orders.csproj"}],
+        "relation": {"pk": "indirect", "name": "Indirect"}, "envs": ["runtime"],
+        "sources": ["codescoring_cve"],
+        "evidence": [{"source": "codescoring_cve", "fixed_version": "1.15.3", "reachable": False}],
+    }
+    second = deepcopy(first)
+    second["project"] = {"pk": 2, "name": "example/reports-api", "version_pk": 202, "version_name": "abc123"}
+    second["files"] = [{"path": "bom.json", "url": None}]
+    sources = {"codescoring": {"status": "found"}, "cve_cna": {"status": "not_found"}}
+    discovery = {
+        "CVE-2026-40894": {**sources, "matches": [first, second], "lookup_status": "confirmed"},
+        "CVE-2024-3094": {"codescoring": {"status": "not_found"},
+                          "cve_cna": {"status": "not_found"}, "matches": []},
+    }
+    cves = list(discovery)
+    alert = prepare_alert(REQUEST_ID, cves, discovery, 3, 2)
+    record.update(status="ready", cves=json.dumps(cves), alert=alert.model_dump_json(), revision="2")
+    before = record.copy()
+    response = client.get(f"/cves/{REQUEST_ID}")
+    assert response.status_code == 200
+    result = response.json()
+    assert result["revision"] == 2
+    found, empty = result["alert"]["cves"]
+    assert found["cve"] == "CVE-2026-40894"
+    assert empty["cve"] == "CVE-2024-3094" and empty["matches"] == []
+    match, other_project = found["matches"]
+    assert match["project"] == {"pk": 1, "name": "example/orders-api", "version_pk": 101, "version_name": "main"}
+    assert match["component"] == {"name": "opentelemetry.api", "version": "1.9.0",
+                                   "purl": "pkg:nuget/opentelemetry.api@1.9.0", "technology": "C#"}
+    assert match["locations"][0]["files"] == first["files"]
+    assert match["locations"][0]["relation"] == "indirect"
+    assert match["locations"][0]["environments"] == ["runtime"]
+    assert other_project["project"]["version_name"] == "abc123"
+    assert other_project["locations"][0]["files"] == second["files"]
+    assert match["fixed_versions"] == ["1.15.3"] and match["reachable"] is False
+    assert "dependency" not in match and "evidence" not in match
+    assert "authors" not in match["component"]
+    assert "request_id" not in result["alert"] and "revision" not in result["alert"]
+    assert record == before
+
+
+def test_output_keeps_location_groups_parents_and_applicability_conditions(client, record):
+    from service.funcs.prepare_alert import prepare_alert
+    finding = {
+        "dependency": {"pk": 716, "name": "requests", "version": "2.31.0", "language": {"pk": "Python"}},
+        "purl": "pkg:pypi/requests@2.31.0",
+        "project": {"pk": 2, "name": "example/reports-api", "version_pk": 102, "version_name": "main"},
+        "locations": [
+            {"files": [{"path": "backend/requirements.txt"}], "relation": {"pk": "indirect"},
+             "environments": ["runtime"], "parents": [{"pk": 1, "name": "parent-client", "version": "1.0"}],
+             "requirement": "requests>=2", "match_type": {"pk": "by_resolve"}},
+            {"files": [{"path": "tests/requirements.txt"}], "relation": {"pk": "direct"},
+             "environments": ["test"], "parents": []},
+        ],
+        "sources": ["cve_cna_purl"],
+        "evidence": [{"source": "cve_cna_purl", "conditions": {"platforms": ["Linux"]}}],
+    }
+    discovery = {"CVE-2026-40894": {"codescoring": {"status": "not_found"},
+                                   "cve_cna": {"status": "partial", "stale": True},
+                                   "matches": [finding], "lookup_status": "partial"}}
+    alert = prepare_alert(REQUEST_ID, list(discovery), discovery, 3)
+    record.update(status="ready", alert=alert.model_dump_json())
+    response = client.get(f"/cves/{REQUEST_ID}")
+    assert response.status_code == 200
+    cve = response.json()["alert"]["cves"][0]
+    match = cve["matches"][0]
+    assert cve["lookup_status"] == "partial" and cve["sources"]["cve_cna"]["stale"]
+    runtime, test = match["locations"]
+    assert runtime["files"] == [{"path": "backend/requirements.txt", "url": None}]
+    assert runtime["environments"] == ["runtime"] and runtime["relation"] == "indirect"
+    assert runtime["parents"] == [{"name": "parent-client", "version": "1.0"}]
+    assert runtime["requirement"] == "requests>=2" and runtime["match_type"] == "by_resolve"
+    assert test["environments"] == ["test"] and test["relation"] == "direct" and test["parents"] == []
+    assert match["fixed_versions"] == [] and match["reachable"] is None
+    assert match["applicability_conditions"] == [{"source": "cve_cna_purl", "conditions": {"platforms": ["Linux"]}}]
+
+
+def test_output_preserves_unknown_purl_and_location_in_old_saved_alert(client, record):
+    from service.funcs.prepare_alert import prepare_alert
+    finding = {"dependency": {"pk": 1, "name": "requests", "version": "2.31.0"},
+               "project": {"pk": 2, "name": "example/reports-api", "version_pk": 102, "version_name": "main"}}
+    discovery = {"CVE-2026-40894": {"codescoring": {"status": "found"},
+                                   "cve_cna": {"status": "not_found"}, "matches": [finding]}}
+    record.update(status="ready", alert=prepare_alert(REQUEST_ID, list(discovery), discovery, 3).model_dump_json())
+    response = client.get(f"/cves/{REQUEST_ID}")
+    assert response.status_code == 200
+    match = response.json()["alert"]["cves"][0]["matches"][0]
+    assert match["component"]["purl"] is None and match["component"]["technology"] is None
+    assert match["locations"][0]["files"] is None and match["locations"][0]["parents"] is None
+
+
+def test_malformed_saved_location_is_reported_as_corrupt_data(client, record):
+    from service.funcs.prepare_alert import prepare_alert
+    finding = {"dependency": {"pk": 1, "name": "requests", "version": "2.31.0"},
+               "project": {"pk": 2, "name": "example/reports-api", "version_pk": 102, "version_name": "main"},
+               "files": [{"url": None}]}
+    discovery = {"CVE-2026-40894": {"codescoring": {"status": "found"},
+                                   "cve_cna": {"status": "not_found"}, "matches": [finding]}}
+    record.update(status="ready", alert=prepare_alert(REQUEST_ID, list(discovery), discovery, 3).model_dump_json())
+    response = client.get(f"/cves/{REQUEST_ID}")
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Stored request data is invalid"}

@@ -93,6 +93,19 @@ class CodeScoringClient:
                 matches.append(item)
         return matches
 
+    async def get_dependency(self, dependency_id: int) -> dict:
+        response = await self.http.get(f"/api/dependencies/{dependency_id}/")
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise CodeScoringError("Expected HTTP 200 when reading the dependency")
+        try:
+            package = response.json()
+        except ValueError as exc:
+            raise CodeScoringError("Dependency response is not valid JSON") from exc
+        if not isinstance(package, dict) or type(package.get("pk")) is not int or package["pk"] != dependency_id:
+            raise CodeScoringError("Response is not the selected dependency")
+        return package
+
     async def find_packages(self, search: str) -> list[dict]:
         return [item async for item in self.iter_results("/api/dependencies/", {"search": search})]
 

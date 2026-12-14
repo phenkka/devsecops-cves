@@ -255,3 +255,49 @@ def test_shared_project_lookup_preserves_cna_applicability_and_version_evidence(
     assert match["evidence"][0]["conditions"] == {"platforms": ["Linux"], "programFiles": ["example.dll"]}
     assert match["evidence"][0]["version_rules"] == product["versions"]
     assert result["cve_cna"]["status"] == "partial"
+
+
+def test_direct_search_gets_purl_once_for_dependency_in_multiple_projects(fixture):
+    fixture["records"] = {}
+    second = deepcopy(fixture["findings"][0])
+    second["project"] = {"pk": 999, "name": "example/another", "version_pk": 333, "version_name": "abcdef"}
+    second["files"] = [{"path": "other/bom.json", "url": None}]
+    fixture["findings"].append(second)
+    seen = []
+    result = lookup(fixture, "CVE-2026-40894", seen)
+    assert result["codescoring"]["status"] == "found"
+    assert len(result["matches"]) == 2
+    assert all(match["purl"] == "pkg:nuget/opentelemetry.api@1.9.0" for match in result["matches"])
+    assert len([r for r in seen if r.url.path == "/api/dependencies/715/"]) == 1
+    assert result["matches"][1]["locations"][0]["files"] == second["files"]
+
+
+def test_purl_lookup_failure_keeps_direct_findings_and_schedules_retry(fixture):
+    fixture["records"] = {}
+    fixture["packages"] = []
+    result = lookup(fixture, "CVE-2026-40894")
+    assert result["codescoring"]["status"] == "partial"
+    assert result["lookup_status"] == "partial" and result["needs_recheck"]
+    assert result["matches"][0]["project"]["name"] == "example/orders-api"
+    assert "HTTP 404" in result["codescoring"]["issues"][0]
+
+
+def test_merge_keeps_file_environment_and_parent_associations(fixture):
+    occurrence = fixture["occurrences"][0]
+    occurrence.update(env="test", files=[{"path": "tests/packages.lock.json", "url": None}],
+                      parents=[{"pk": 111, "name": "test-client", "version": "1.2"}],
+                      requirement="opentelemetry.api>=1", match_type={"pk": "by_resolve"})
+    result = lookup(fixture, "CVE-2026-40894")
+    direct, resolved = result["matches"][0]["locations"]
+    assert direct["files"] == [{"path": "/app/bom.json", "url": None}]
+    assert direct["environments"] == ["bom"] and direct["parents"] is None
+    assert resolved["files"] == occurrence["files"] and resolved["environments"] == ["test"]
+    assert resolved["parents"] == occurrence["parents"] and resolved["requirement"] == "opentelemetry.api>=1"
+
+
+def test_wrong_purl_version_is_not_attached_to_direct_finding(fixture):
+    fixture["records"] = {}
+    fixture["packages"][0]["purl"] = "pkg:nuget/opentelemetry.api@9.0.0"
+    result = lookup(fixture, "CVE-2026-40894")
+    assert result["codescoring"]["status"] == "partial"
+    assert "purl" not in result["matches"][0]

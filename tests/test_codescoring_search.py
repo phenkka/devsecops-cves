@@ -59,3 +59,13 @@ def test_rejects_broken_pagination(body):
             with pytest.raises(CodeScoringError):
                 _ = [r async for r in CodeScoringClient(http, 1).iter_results("/api/dependencies/", {})]
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("body", [[], {}, {"pk": 999}])
+def test_dependency_detail_rejects_wrong_identifier_or_shape(body):
+    async def scenario():
+        async with httpx.AsyncClient(base_url="http://codescoring.test",
+                                    transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body))) as http:
+            with pytest.raises(CodeScoringError):
+                await CodeScoringClient(http).get_dependency(715)
+    asyncio.run(scenario())

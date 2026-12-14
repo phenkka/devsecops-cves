@@ -177,9 +177,94 @@ GET /cves/{request_id}
 ```
 
 Возвращает состояние, `policy_status`, `lookup_status`, `next_check_at`, `revision`
-и `alert`. В алерте CVE содержит `matches`, сводные статусы и `sources` для каждого
-источника. Совпадения содержат `dependency`, `project`, `files`, `envs`, `relation`,
-`sources`, `evidence` и PURL, когда он известен.
+и `alert`. `request_id`, `policy_status` и `revision` находятся на верхнем уровне
+ответа и больше не повторяются внутри `alert`. В `alert` остаются `policy_id` и список `cves`.
+
+Каждый элемент `alert.cves` относится к одной CVE: `cve`, `lookup_status`, `issues`,
+`sources` и `matches`. Пустой `matches` означает, что связанных проектов пока не найдено;
+причину нужно смотреть в `lookup_status`, `sources` и `issues`.
+
+В каждом совпадении:
+
+- `project` — ID и название проекта CodeScoring, ID и название его версии.
+  Название проекта часто совпадает с путём репозитория; отдельный URL репозитория
+  из названия не строится. Версия может быть веткой, хешем или другой меткой сканирования.
+- `component` — четыре поля: `name`, `version`, `purl`, `technology`, как в inventory.
+  Для старых или неполных результатов `purl` и `technology` могут быть `null`.
+- `locations` — отдельные места обнаружения. В каждом сохраняются свои `files`,
+  `relation` (`direct`/`indirect`), `environments`, `parents`, `requirement`, `match_type`.
+  `parents` показывает непосредственные родительские зависимости, если источник их вернул;
+  это не гарантированно полная цепочка. Файлы и окружения разных мест не смешиваются.
+- `fixed_versions` — непустые версии исправления, которые CodeScoring сообщил
+  для данной CVE и компонента. Пустой список означает отсутствие этих сведений;
+  сервис не выбирает универсальную безопасную версию из всех advisory.
+- `reachable` — значение CodeScoring, если оно известно и не противоречит другому
+  совпадению. `null` — нет однозначных данных. `false` не означает, что CVE отсутствует.
+- `sources` — способы, давшие это совпадение; состояние и давность источника доступны
+  в `alert.cves[].sources`, включая `stale` и `last_success_at`.
+- `applicability_conditions` — дополнительные условия CNA, например платформы или модули,
+  которые требуют проверки и не должны теряться при формировании алерта.
+
+Пример одного `alert.cves[0].matches[0]` из локального теста:
+
+```json
+{
+  "project": {
+    "pk": 1,
+    "name": "example/orders-api",
+    "version_pk": 101,
+    "version_name": "main"
+  },
+  "component": {
+    "name": "opentelemetry.api",
+    "version": "1.9.0",
+    "purl": "pkg:nuget/opentelemetry.api@1.9.0",
+    "technology": "C#"
+  },
+  "locations": [
+    {
+      "files": [
+        {
+          "path": "/app/bom.json",
+          "url": null
+        }
+      ],
+      "relation": "indirect",
+      "environments": [
+        "bom"
+      ],
+      "parents": null,
+      "requirement": null,
+      "match_type": null
+    }
+  ],
+  "fixed_versions": [
+    "1.15.3"
+  ],
+  "reachable": null,
+  "sources": [
+    "codescoring_cve",
+    "cve_cna_purl"
+  ],
+  "applicability_conditions": []
+}
+```
+
+`files[].path` и `url` передаются из CodeScoring. Если указан только `bom.json`,
+известно место обнаружения в SBOM; точный файл исходного кода или строку сервис не выдумывает.
+`files: null` и `parents: null` означают отсутствие сведений, а не отсутствие зависимости.
+
+Для готового поиска CVE worker отдельно читает `GET /api/dependencies/{id}/`,
+чтобы получить PURL: в `vulnerable_dependencies` его нет. Одну карточку читают один раз
+на компонент в рамках поиска одной CVE. Ошибка карточки не удаляет найденные проекты:
+источник получает `partial`, сохраняется причина и назначается повтор.
+
+Изменение формата: вместо `matches[].dependency` теперь используется `component`,
+а файлы, окружения и тип связи находятся в `matches[].locations[]`.
+Внутренние `evidence` и правила сравнения версий не возвращаются целиком.
+Старые сохранённые алерты отображаются в новом формате без удаления записей из Redis;
+неизвестные PURL остаются `null`. Уже готовые заявки не переобогащаются самим GET:
+для нового поиска нужно отправить POST или дождаться назначенной повторной проверки.
 
 Получатель продолжает опрашивать готовую заявку, если заполнен `next_check_at`.
 Для защиты от повторного сообщения использует `request_id` + `revision`.

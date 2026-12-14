@@ -14,6 +14,17 @@ from service.funcs.utils.purl_matching import (
 )
 
 
+def finding_location(item: dict) -> dict:
+    return {
+        "files": item.get("files"),
+        "relation": item.get("relation"),
+        "environments": item.get("envs", []),
+        "parents": item.get("parents"),
+        "requirement": item.get("requirement"),
+        "match_type": item.get("match_type"),
+    }
+
+
 def normalize_finding(item: dict, source: str = "codescoring_cve") -> dict:
     dependency = item.get("dependency")
     project = item.get("project")
@@ -44,9 +55,11 @@ def normalize_finding(item: dict, source: str = "codescoring_cve") -> dict:
         "relation": item.get("relation"),
         "envs": envs,
         "sources": [source],
+        "locations": [finding_location(item)],
         "evidence": [{
             "source": source,
             "fixed_version": item.get("fixed_version"),
+            "reachable": item.get("reachable"),
             "triage_status": item.get("triage_status"),
             "reachability_status": item.get("reachability_status"),
         }],
@@ -134,8 +147,12 @@ def merge_findings(findings: list[dict]) -> list[dict]:
         key = (item["dependency"]["pk"], item["project"]["pk"], item["project"]["version_pk"])
         if key not in merged:
             merged[key] = deepcopy(item)
+            merged[key].setdefault("locations", [finding_location(item)])
             continue
         previous = merged[key]
+        locations = item.get("locations", [finding_location(item)])
+        previous["locations"] = list({json.dumps(value, sort_keys=True): value
+                                      for value in [*previous["locations"], *locations]}.values())
         for field in ["sources", "envs", "evidence", "files"]:
             entries = [*(previous.get(field) or []), *(item.get(field) or [])]
             previous[field] = list({json.dumps(value, sort_keys=True): value for value in entries}.values())
@@ -231,7 +248,33 @@ async def discover_cve(
     async def direct():
         rows = await client.find_vulnerable_dependencies(cve)
         matches = [normalize_finding(row) for row in rows]
-        return {"status": "found" if matches else "not_found", "matches": matches, "issues": []}
+        packages, issues = {}, []
+        for finding in matches:
+            dependency = finding["dependency"]
+            dependency_id = dependency["pk"]
+            if dependency_id not in packages:
+                try:
+                    package = await client.get_dependency(dependency_id)
+                    if package.get("name") != dependency["name"] or package.get("version") != dependency["version"]:
+                        raise CodeScoringError("Dependency details do not match the finding")
+                    purl = package.get("purl")
+                    if not isinstance(purl, str) or not purl:
+                        raise CodeScoringError("Dependency has no PURL")
+                    parsed = PackageURL.from_string(purl)
+                    if parsed.version != dependency["version"]:
+                        raise CodeScoringError("Dependency PURL version does not match the finding")
+                    packages[dependency_id] = package
+                except (httpx.HTTPError, CodeScoringError, ValueError, TypeError) as exc:
+                    packages[dependency_id] = None
+                    reason = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+                    issues.append(f"Cannot read PURL for dependency {dependency_id}: {reason}")
+            package = packages[dependency_id]
+            if package is not None:
+                finding["purl"] = package["purl"]
+                finding["dependency"] = {**dependency, "purl": package["purl"],
+                                         "language": package.get("language", dependency.get("language"))}
+        return {"status": "partial" if issues else "found" if matches else "not_found",
+                "matches": matches, "issues": issues}
     async def github():
         rows = await advisories.github_advisories(cve)
         return await match_advisory_packages(client, rows, "github")

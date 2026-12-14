@@ -75,6 +75,62 @@ class RequestResult(BaseModel):
     revision: int = Field(default=0, ge=0)
 
 
+class AlertComponent(BaseModel):
+    name: str
+    version: str | None
+    purl: str | None
+    technology: str | None
+
+class AlertProject(BaseModel):
+    pk: int
+    name: str
+    version_pk: int
+    version_name: str
+
+class AlertFile(BaseModel):
+    path: str
+    url: str | None = None
+
+class AlertParent(BaseModel):
+    name: str
+    version: str | None
+
+class AlertLocation(BaseModel):
+    files: list[AlertFile] | None
+    relation: str | None
+    environments: list[str]
+    parents: list[AlertParent] | None = None
+    requirement: str | None = None
+    match_type: str | None = None
+
+class ApplicabilityCondition(BaseModel):
+    source: str
+    conditions: dict
+
+class AlertMatch(BaseModel):
+    project: AlertProject
+    component: AlertComponent
+    locations: list[AlertLocation]
+    fixed_versions: list[str]
+    reachable: bool | None
+    sources: list[str]
+    applicability_conditions: list[ApplicabilityCondition]
+
+class CveAlertResult(BaseModel):
+    cve: CveId
+    lookup_status: LookupStatus
+    issues: list[str]
+    sources: dict[str, SourceResult]
+    matches: list[AlertMatch]
+
+class AlertResult(BaseModel):
+    policy_id: int
+    cves: list[CveAlertResult]
+
+class CveRequestResult(RequestResult):
+    alert: AlertResult | None = None
+
+
 class InventoryComponent(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: str = Field(min_length=1)
