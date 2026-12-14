@@ -436,3 +436,15 @@ def test_lost_request_lock_during_policy_get_prevents_patch(setup_request):
     assert asyncio.run(process_request(redis, sender, "cve:request:test", sender.records, sender.advisories)) is False
     sender.update_conditions.assert_not_awaited()
     assert not any(fields.get("policy_status") == "updated" for fields in written_fields(redis))
+
+
+def test_duplicate_cves_are_processed_once_without_changing_original_request(setup_request):
+    redis, sender, _, _ = setup_request
+    original_cves = ["CVE-2021-44228", "CVE-2021-44228"]
+    redis.hgetall.return_value["cves"] = json.dumps(original_cves)
+    assert asyncio.run(process_request(redis, sender, "cve:request:test", sender.records, sender.advisories))
+    sender.find_vulnerable_dependencies.assert_awaited_once_with("CVE-2021-44228")
+    sender.update_conditions.assert_awaited_once_with({"items": ["CVE-2021-44228"]})
+    alert = json.loads(final_fields(redis)["alert"])
+    assert [row["cve"] for row in alert["cves"]] == ["CVE-2021-44228"]
+    assert json.loads(redis.hgetall.return_value["cves"]) == original_cves

@@ -60,7 +60,7 @@ async def process_claimed_request(
     if status == RequestStatus.READY and not rechecking:
         await store.acknowledge()
         return True
-    payload = CveList.model_validate({"cves": json.loads(fields["cves"])})
+    cves = list(dict.fromkeys(CveList(cves=json.loads(fields["cves"])).cves))
     discovery = json.loads(fields.get("discovery", "{}"))
     if not isinstance(discovery, dict):
         raise ValueError("Stored discovery results must be an object")
@@ -69,13 +69,13 @@ async def process_claimed_request(
     }
     done = set(json.loads(fields.get("recheck_done") or "[]"))
     failure_stage = "policy"
-    retry_status = RequestStatus.ENRICHED if all(cve in discovery for cve in payload.cves) else RequestStatus.PENDING
+    retry_status = RequestStatus.ENRICHED if all(cve in discovery for cve in cves) else RequestStatus.PENDING
     try:
         await store.ensure_owned()
         if not policy_done:
             await set_status(store, RequestStatus.UPDATING_POLICY)
             async with asyncio.timeout(30):
-                await add_cves(codescoring, payload.cves, ensure_owned=store.ensure_owned)
+                await add_cves(codescoring, cves, ensure_owned=store.ensure_owned)
             await store.ensure_owned()
             await set_status(store, RequestStatus.POLICY_UPDATED,
                              policy_id=str(codescoring.policy_id), policy_status="updated")
@@ -85,11 +85,13 @@ async def process_claimed_request(
         retry_status = RequestStatus.POLICY_UPDATED
         await set_status(store, RequestStatus.PROCESSING)
         async with asyncio.timeout(120):
-            for cve in dict.fromkeys(payload.cves):
+            for cve in cves:
                 old = discovery.get(cve)
-                if old is not None:
-                    if not rechecking or cve in done or not old.get("needs_recheck", summarize_lookup(old) != "confirmed"):
-                        continue
+                if old is not None and (
+                    not rechecking or cve in done
+                    or not old.get("needs_recheck", summarize_lookup(old) != "confirmed")
+                ):
+                    continue
                 result = await discover_cve(codescoring, records, cve, advisories, previous=old)
                 await store.ensure_owned()
                 discovery[cve] = result
@@ -105,7 +107,7 @@ async def process_claimed_request(
         await set_status(store, RequestStatus.PREPARING_ALERT)
         revision = int(fields.get("revision", "0")) + 1
         alert = prepare_alert(
-            fields["id"], payload.cves, discovery,
+            fields["id"], cves, discovery,
             int(fields.get("policy_id", codescoring.policy_id)), revision,
         )
         if fields.get("alert"):
@@ -136,7 +138,7 @@ async def process_claimed_request(
         "unconfirmed" if all(state == "unconfirmed" for state in states) else "partial"
     )
     needs_recheck = any(discovery[cve].get("needs_recheck", summarize_lookup(discovery[cve]) != "confirmed")
-                        for cve in dict.fromkeys(payload.cves))
+                        for cve in cves)
     next_check = now + timedelta(seconds=recheck_interval) if needs_recheck else None
     await store.complete({
         "status": RequestStatus.READY,

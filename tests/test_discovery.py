@@ -214,3 +214,44 @@ def test_source_failure_preserves_its_previous_matches_as_stale(fixture):
             assert after['osv']['status']=='found'
             assert after['lookup_status']=='partial'
     asyncio.run(scenario())
+
+
+def test_repeated_outages_do_not_invent_last_success_time():
+    async def scenario():
+        async with httpx.AsyncClient(base_url="http://failed.test", transport=httpx.MockTransport(lambda r: httpx.Response(503))) as http:
+            client = CodeScoringClient(http, 1)
+            records = CveRecordClient(http)
+            advisories = AdvisoryClients(http, http)
+            before = await discover_cve(client, records, "CVE-2099-9999999", advisories)
+            after = await discover_cve(client, records, "CVE-2099-9999999", advisories, previous=before)
+            for source in ("codescoring", "cve_cna", "github", "osv"):
+                assert before[source]["status"] == after[source]["status"] == "error"
+                assert after[source].get("last_success_at") is None
+    asyncio.run(scenario())
+
+
+def test_success_time_survives_repeated_outages(fixture):
+    before = lookup(fixture, "CVE-2099-1111111")
+    async def scenario():
+        async with httpx.AsyncClient(base_url="http://failed.test", transport=httpx.MockTransport(lambda r: httpx.Response(503))) as http:
+            client, records, advisories = CodeScoringClient(http, 1), CveRecordClient(http), AdvisoryClients(http, http)
+            failed = await discover_cve(client, records, "CVE-2099-1111111", advisories, previous=before)
+            again = await discover_cve(client, records, "CVE-2099-1111111", advisories, previous=failed)
+            for source in ("codescoring", "cve_cna", "github", "osv"):
+                assert again[source]["last_success_at"] == before[source]["checked_at"]
+    asyncio.run(scenario())
+
+
+def test_shared_project_lookup_preserves_cna_applicability_and_version_evidence(fixture):
+    product = fixture["records"]["CVE-2026-40894"]["containers"]["cna"]["affected"][0]
+    product["platforms"] = ["Linux"]
+    product["programFiles"] = ["example.dll"]
+    result = lookup(fixture, "CVE-2026-40894")
+    match = result["cve_cna"]["matches"][0]
+    assert match["project"]["pk"] == 1
+    assert match["envs"] == ["bom"]
+    assert match["files"] == [{"path": "/app/bom.json", "url": None}]
+    assert match["sources"] == ["cve_cna_purl"]
+    assert match["evidence"][0]["conditions"] == {"platforms": ["Linux"], "programFiles": ["example.dll"]}
+    assert match["evidence"][0]["version_rules"] == product["versions"]
+    assert result["cve_cna"]["status"] == "partial"

@@ -308,3 +308,25 @@ def test_inventory_does_not_require_a_policy_and_policy_operations_fail_without_
             with pytest.raises(CodeScoringError, match="Policy ID"):
                 await client.update_conditions({})
     asyncio.run(scenario())
+
+
+def test_http_failure_logs_status_scope_and_page_without_secrets(monkeypatch, caplog):
+    async def scenario():
+        def handler(request):
+            return httpx.Response(403, text="secret-token and private project names")
+        async with worker_http(monkeypatch, handler) as http:
+            assert (await http.get("/inventory")).status_code == 502
+    asyncio.run(scenario())
+    assert "HTTP 403, scope=projects, page=1" in caplog.text
+    assert "secret-token" not in caplog.text
+    assert "private project names" not in caplog.text
+
+
+def test_api_relays_valid_inventory_json_without_repacking_it(client, inventory_upstream):
+    body = b'{ "components": [ { "name": "example", "version": null, "purl": null, "technology": "Other" } ] }\n'
+    inventory_upstream(lambda request: httpx.Response(200, content=body, headers={"Content-Type": "application/json"}))
+    response = client.get("/inventory")
+    assert response.status_code == 200
+    assert response.content == body
+    assert response.headers["Content-Type"] == "application/json"
+    assert response.headers["Cache-Control"] == "no-store"

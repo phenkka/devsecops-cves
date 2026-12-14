@@ -53,13 +53,29 @@ def normalize_finding(item: dict, source: str = "codescoring_cve") -> dict:
     }
 
 
+async def find_projects_by_purl(client: CodeScoringClient, purl: str, source: str) -> list[dict]:
+    matches = []
+    for package in await client.find_package_by_purl(purl):
+        if type(package.get("pk")) is not int:
+            raise CodeScoringError("Catalog package has no numeric identifier")
+        for occurrence in await client.find_package_occurrences(package["pk"]):
+            finding = normalize_finding({
+                **occurrence, "dependency": package,
+                "envs": [occurrence["env"]] if occurrence.get("env") else [],
+            }, source=source)
+            finding["purl"] = purl
+            matches.append(finding)
+    return matches
+
+
 async def discover_from_cna(client: CodeScoringClient, records: CveRecordClient, cve: str) -> dict:
     record = await records.get_record(cve)
     if record is None:
         return {"status": "not_found", "matches": [], "issues": ["CVE record not found"]}
     if record["cveMetadata"]["state"] != "PUBLISHED":
         return {"status": "unresolved", "matches": [], "issues": ["CVE record is not published"]}
-    matches, issues, purls = [], [], []
+    matches, issues = [], []
+    seen_purls = set()
     products = record["containers"]["cna"]["affected"]
     for product in products:
         try:
@@ -87,26 +103,18 @@ async def discover_from_cna(client: CodeScoringClient, records: CveRecordClient,
             if state != "affected":
                 continue
             purl = versioned_purl(base, installed, version)
-            if purl in purls:
+            if purl in seen_purls:
                 continue
-            purls.append(purl)
-            for confirmed in await client.find_package_by_purl(purl):
-                if type(confirmed.get("pk")) is not int:
-                    raise CodeScoringError("Catalog package has no numeric identifier")
-                for occurrence in await client.find_package_occurrences(confirmed["pk"]):
-                    finding = normalize_finding({
-                        **occurrence, "dependency": confirmed,
-                        "envs": [occurrence["env"]] if occurrence.get("env") else [],
-                    }, source="cve_cna_purl")
-                    finding["purl"] = purl
-                    constraints = {name: product[name] for name in (
-                        "platforms", "modules", "programFiles", "programRoutines",
-                    ) if product.get(name)}
-                    finding["evidence"][0]["conditions"] = constraints
-                    finding["evidence"][0]["version_rules"] = product.get("versions", [])
-                    if constraints:
-                        issues.append(f"Additional applicability conditions require review for {purl}")
-                    matches.append(finding)
+            seen_purls.add(purl)
+            for finding in await find_projects_by_purl(client, purl, "cve_cna_purl"):
+                constraints = {name: product[name] for name in (
+                    "platforms", "modules", "programFiles", "programRoutines",
+                ) if product.get(name)}
+                finding["evidence"][0]["conditions"] = constraints
+                finding["evidence"][0]["version_rules"] = product.get("versions", [])
+                if constraints:
+                    issues.append(f"Additional applicability conditions require review for {purl}")
+                matches.append(finding)
     status = "partial" if issues else ("found" if matches else "not_found")
     if issues and not matches:
         status = "unresolved"
@@ -116,7 +124,7 @@ async def discover_from_cna(client: CodeScoringClient, records: CveRecordClient,
         match = re.fullmatch(r"https://github.com/advisories/(GHSA-[a-z0-9-]+)/?", url) if isinstance(url, str) else None
         if match:
             aliases.append(match[1])
-    return {"status": status, "matches": matches, "purls": purls,
+    return {"status": status, "matches": matches,
             "issues": list(dict.fromkeys(issues)), "advisory_ids": list(dict.fromkeys(aliases))}
 
 
@@ -137,7 +145,7 @@ def merge_findings(findings: list[dict]) -> list[dict]:
 
 
 async def match_advisory_packages(client: CodeScoringClient, rows: list[dict], source: str) -> dict:
-    matches, purls, issues, advisory_ids = [], [], [], []
+    matches, issues, advisory_ids = [], [], []
     for record in rows:
         identifier = record["ghsa_id"] if source == "github" else record["id"]
         advisory_ids.append(identifier)
@@ -172,26 +180,16 @@ async def match_advisory_packages(client: CodeScoringClient, rows: list[dict], s
                 if state != "affected":
                     continue
                 purl = versioned_purl(base, installed, version)
-                if purl not in purls:
-                    purls.append(purl)
-                for confirmed in await client.find_package_by_purl(purl):
-                    if type(confirmed.get("pk")) is not int:
-                        raise CodeScoringError("Catalog package has no numeric identifier")
-                    for occurrence in await client.find_package_occurrences(confirmed["pk"]):
-                        finding = normalize_finding({
-                            **occurrence, "dependency": confirmed,
-                            "envs": [occurrence["env"]] if occurrence.get("env") else [],
-                        }, source=f"{source}_purl")
-                        finding["purl"] = purl
-                        finding["evidence"][0].update(
-                            advisory_id=identifier,
-                            version_rules=affected.get("vulnerable_version_range") if source == "github" else {
-                                "ranges": affected.get("ranges", []), "versions": affected.get("versions", []),
-                            },
-                        )
-                        matches.append(finding)
+                for finding in await find_projects_by_purl(client, purl, f"{source}_purl"):
+                    finding["evidence"][0].update(
+                        advisory_id=identifier,
+                        version_rules=affected.get("vulnerable_version_range") if source == "github" else {
+                            "ranges": affected.get("ranges", []), "versions": affected.get("versions", []),
+                        },
+                    )
+                    matches.append(finding)
     status = "partial" if issues and matches else "unresolved" if issues else "found" if matches else "not_found"
-    return {"status": status, "matches": merge_findings(matches), "purls": purls,
+    return {"status": status, "matches": merge_findings(matches),
             "issues": list(dict.fromkeys(issues)), "advisory_ids": list(dict.fromkeys(advisory_ids))}
 
 
@@ -220,9 +218,14 @@ async def discover_cve(
                       "issues": [f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__],
                       "stale": bool(old.get("matches")),
                       "advisory_ids": old.get("advisory_ids", [])}
-            if old.get("checked_at"):
-                source["last_success_at"] = old.get("last_success_at", old["checked_at"])
+            last_success = old.get("last_success_at")
+            if not last_success and old.get("status") != "error":
+                last_success = old.get("checked_at")
+            if last_success:
+                source["last_success_at"] = last_success
         source["checked_at"] = datetime.now(timezone.utc).isoformat()
+        if source["status"] != "error":
+            source["last_success_at"] = source["checked_at"]
         result[name] = source
 
     async def direct():
