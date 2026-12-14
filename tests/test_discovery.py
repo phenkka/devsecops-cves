@@ -1,0 +1,216 @@
+import asyncio
+from copy import deepcopy
+import json
+from pathlib import Path
+import httpx
+import pytest
+from dev.mock_codescoring import create_mock_app
+from service.codescoring import CodeScoringClient, CodeScoringError
+from service.funcs.utils.advisories import AdvisoryClients
+from service.funcs.utils.cve_records import CveRecordClient, CveRecordError
+from service.funcs.find_components import discover_cve
+
+
+@pytest.fixture
+def fixture():
+    return json.loads((Path(__file__).parents[1] / "dev" / "discovery.json").read_text())
+
+
+def lookup(fixture, cve, seen=None):
+    async def scenario():
+        app = create_mock_app(discovery=fixture)
+        async def record(request):
+            if seen is not None:
+                seen.append(request)
+        async with (
+            httpx.AsyncClient(
+                base_url="http://codescoring.test", transport=httpx.ASGITransport(app=app),
+                headers={"Authorization": "Token test-token"}, event_hooks={"request": [record]},
+            ) as http,
+            httpx.AsyncClient(
+                base_url="http://cve-source.test", transport=httpx.ASGITransport(app=app),
+                event_hooks={"request": [record]},
+            ) as source,
+        ):
+            return await discover_cve(CodeScoringClient(http, 1), CveRecordClient(source), cve, AdvisoryClients(source, source))
+    return asyncio.run(scenario())
+
+
+def test_combines_both_sources_without_duplicate_project_component_pairs(fixture):
+    seen = []
+    result = lookup(fixture, "CVE-2026-40894", seen)
+    assert result["codescoring"]["status"] == "found"
+    assert result["cve_cna"]["status"] == "found"
+    assert len(result["matches"]) == 1
+    assert result["matches"][0]["sources"] == ["codescoring_cve", "cve_cna_purl"]
+    assert result["matches"][0]["purl"] == "pkg:nuget/opentelemetry.api@1.9.0"
+    assert result["matches"][0]["project"]["version_pk"] == 101
+    assert any(r.url.params.get("purl") == "pkg:nuget/opentelemetry.api@1.9.0" for r in seen)
+    public = [r for r in seen if r.url.host == "cve-source.test"]
+    assert len(public) == 3
+    assert all("authorization" not in request.headers for request in public)
+    assert public[0].url.path == "/api/cve/CVE-2026-40894"
+
+
+def test_independent_source_finds_projects_when_codescoring_has_no_cve_match(fixture):
+    result = lookup(fixture, "CVE-2026-1234567")
+    assert result["codescoring"]["matches"] == []
+    assert result["cve_cna"]["status"] == "found"
+    assert result["matches"][0]["project"]["name"] == "example/reports-api"
+    assert result["matches"][0]["dependency"]["version"] == "2.31.0"
+
+
+def test_unknown_coordinates_are_reported_without_inventing_purls(fixture):
+    fixture["findings"] = []
+    fixture["records"]["CVE-2026-40894"]["containers"]["cna"]["affected"] = [
+        {"vendor": "Example", "product": "Parser", "versions": [{"version": "1.0", "status": "affected"}]},
+    ]
+    seen = []
+    result = lookup(fixture, "CVE-2026-40894", seen)
+    assert result["cve_cna"]["status"] == "unresolved"
+    assert result["cve_cna"]["issues"]
+    assert result["matches"] == []
+    assert not any(r.url.path == "/api/dependencies/" for r in seen)
+
+
+def test_rejects_fixed_versions_and_other_ecosystems(fixture):
+    fixture["findings"] = []
+    fixed = deepcopy(fixture["packages"][0])
+    fixed.update(pk=999, version="1.15.3", purl="pkg:nuget/opentelemetry.api@1.15.3")
+    wrong = deepcopy(fixture["packages"][0])
+    wrong.update(pk=998, purl="pkg:npm/opentelemetry.api@1.9.0")
+    fixture["packages"] += [fixed, wrong]
+    seen = []
+    result = lookup(fixture, "CVE-2026-40894", seen)
+    assert [r["dependency"]["pk"] for r in result["matches"]] == [715]
+    purls = [r.url.params["purl"] for r in seen if "purl" in r.url.params]
+    assert purls == ["pkg:nuget/opentelemetry.api@1.9.0"]
+
+
+def test_missing_record_does_not_remove_codescoring_matches(fixture):
+    fixture["records"] = {}
+    result = lookup(fixture, "CVE-2026-40894")
+    assert result["cve_cna"]["status"] == "not_found"
+    assert result["matches"][0]["sources"] == ["codescoring_cve"]
+
+
+def test_custom_ranges_are_explicitly_unresolved(fixture):
+    fixture["findings"] = []
+    fixture["records"]["CVE-2026-40894"]["containers"]["cna"]["affected"][0]["versions"][0]["versionType"] = "custom"
+    result = lookup(fixture, "CVE-2026-40894")
+    assert result["cve_cna"]["status"] == "unresolved"
+    assert result["cve_cna"]["issues"]
+    assert result["matches"] == []
+
+
+def test_empty_result_does_not_mean_unresolved(fixture):
+    result = lookup(fixture, "CVE-2024-3094")
+    assert result["matches"] == []
+    assert result["codescoring"]["status"] == "not_found"
+    assert result["cve_cna"]["status"] == "not_found"
+
+
+@pytest.mark.parametrize("body", [[], {}, {"cveMetadata": {"cveId": "CVE-2024-3094", "state": "PUBLISHED"}}])
+def test_cve_reader_rejects_wrong_or_incomplete_record(body):
+    async def scenario():
+        async with httpx.AsyncClient(
+            base_url="http://cve-source.test",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body)),
+        ) as http:
+            with pytest.raises(CveRecordError):
+                await CveRecordClient(http).get_record("CVE-2026-40894")
+    asyncio.run(scenario())
+
+
+def test_malformed_project_is_not_treated_as_no_match(fixture):
+    del fixture["findings"][0]["project"]
+    result = lookup(fixture, "CVE-2026-40894")
+    assert result["codescoring"]["status"] == "error"
+    assert result["cve_cna"]["matches"]
+    assert result["needs_recheck"] is True
+
+
+def test_unknown_installed_version_is_reported_as_unresolved(fixture):
+    fixture["findings"] = []
+    fixture["packages"][0].update(version="", purl="pkg:nuget/opentelemetry.api")
+    result = lookup(fixture, "CVE-2026-40894")
+    assert result["cve_cna"]["status"] == "unresolved"
+    assert result["matches"] == []
+    assert result["cve_cna"]["issues"]
+
+
+def test_source_failure_is_not_saved_as_missing_record(fixture):
+    async def scenario():
+        async with httpx.AsyncClient(
+            base_url="http://cve-source.test",
+            transport=httpx.MockTransport(lambda request: httpx.Response(503)),
+        ) as http:
+            with pytest.raises(httpx.HTTPStatusError):
+                await CveRecordClient(http).get_record("CVE-2026-40894")
+    asyncio.run(scenario())
+
+
+def test_rejected_record_does_not_create_findings(fixture):
+    fixture["findings"] = []
+    fixture["records"]["CVE-2026-40894"] = {
+        "cveMetadata": {"cveId": "CVE-2026-40894", "state": "REJECTED"},
+    }
+    result = lookup(fixture, "CVE-2026-40894")
+    assert result["cve_cna"]["status"] == "unresolved"
+    assert result["matches"] == []
+
+
+def test_github_and_osv_find_component_without_cna_or_codescoring_links(fixture):
+    result=lookup(fixture,'CVE-2099-1111111')
+    assert result['codescoring']['matches']==[] and result['cve_cna']['matches']==[]
+    assert result['github']['status']==result['osv']['status']=='found'
+    assert len(result['matches'])==1
+    assert result['matches'][0]['sources']==['github_purl','osv_purl']
+    assert result['matches'][0]['project']['name']=='example/reports-api'
+    assert result['lookup_status']=='confirmed' and result['needs_recheck'] is False
+
+
+def test_osv_only_source_finds_component(fixture):
+    result=lookup(fixture,'CVE-2099-2222222')
+    assert result['osv']['status']=='found'
+    assert result['matches'][0]['sources']==['osv_purl']
+
+
+def test_not_found_is_scheduled_for_recheck(fixture):
+    result=lookup(fixture,'CVE-2099-9999999')
+    assert result['lookup_status']=='unconfirmed'
+    assert result['needs_recheck'] is True
+
+
+def test_one_source_outage_does_not_remove_other_sources_and_is_not_reported_as_empty(fixture):
+    async def scenario():
+        app=create_mock_app(discovery=fixture)
+        async with (
+            httpx.AsyncClient(base_url='http://cs.test',transport=httpx.ASGITransport(app=app),headers={'Authorization':'Token test-token'}) as cs,
+            httpx.AsyncClient(base_url='http://cna.test',transport=httpx.MockTransport(lambda r:httpx.Response(503))) as cna,
+            httpx.AsyncClient(base_url='http://public.test',transport=httpx.ASGITransport(app=app)) as public,
+        ):
+            result=await discover_cve(CodeScoringClient(cs,1),CveRecordClient(cna),'CVE-2099-1111111',AdvisoryClients(public,public))
+            assert result['cve_cna']['status']=='error'
+            assert result['cve_cna']['issues']==['HTTP 503']
+            assert result['github']['status']=='found' and result['osv']['status']=='found'
+            assert result['lookup_status']=='partial' and result['needs_recheck']
+    asyncio.run(scenario())
+
+
+def test_source_failure_preserves_its_previous_matches_as_stale(fixture):
+    async def scenario():
+        app=create_mock_app(discovery=fixture)
+        async with (
+            httpx.AsyncClient(base_url='http://cs.test',transport=httpx.ASGITransport(app=app),headers={'Authorization':'Token test-token'}) as cs,
+            httpx.AsyncClient(base_url='http://public.test',transport=httpx.ASGITransport(app=app)) as public,
+            httpx.AsyncClient(base_url='http://failed.test',transport=httpx.MockTransport(lambda r:httpx.Response(429))) as failed,
+        ):
+            client=CodeScoringClient(cs,1)
+            before=await discover_cve(client,CveRecordClient(public),'CVE-2099-1111111',AdvisoryClients(public,public))
+            after=await discover_cve(client,CveRecordClient(public),'CVE-2099-1111111',AdvisoryClients(failed,public),previous=before)
+            assert after['github']['status']=='error' and after['github']['stale'] is True
+            assert after['github']['matches']==before['github']['matches']
+            assert after['osv']['status']=='found'
+            assert after['lookup_status']=='partial'
+    asyncio.run(scenario())

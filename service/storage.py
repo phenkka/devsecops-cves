@@ -1,0 +1,153 @@
+import json
+from datetime import datetime, timezone
+from uuid import uuid4
+from redis.asyncio import Redis
+from service.schemas import AlertData, CveList, RequestResult, RequestStatus
+from service.funcs.utils.leases import LeaseLost, RedisLease
+
+
+PENDING_REQUESTS_KEY = "cve:pending"
+RECHECK_REQUESTS_KEY = "cve:recheck"
+
+REQUEUE_DUE_SCRIPT = """
+local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 100)
+local count = 0
+for _, key in ipairs(due) do
+    if redis.call('EXISTS', key) == 0 then
+        redis.call('ZREM', KEYS[1], key)
+    elseif redis.call('EXISTS', key .. ':lock') == 0
+        and redis.call('SISMEMBER', KEYS[2], key) == 0
+        and redis.call('HGET', key, 'status') == 'ready' then
+        redis.call('HSET', key, 'recheck_requested', '1', 'recheck_done', '[]')
+        redis.call('SADD', KEYS[2], key)
+        redis.call('ZREM', KEYS[1], key)
+        count = count + 1
+    end
+end
+return count
+"""
+
+OWNERSHIP_GUARD = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1]
+    or redis.call('GET', KEYS[2]) ~= ARGV[2] then
+    return 0
+end
+"""
+WRITE_FIELDS = """
+if redis.call('EXISTS', KEYS[3]) == 0 then return 0 end
+local fields = cjson.decode(ARGV[3])
+for field, value in pairs(fields) do
+    redis.call('HSET', KEYS[3], field, value)
+end
+"""
+UPDATE_REQUEST_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + "return 1"
+COMPLETE_REQUEST_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + """
+if ARGV[4] ~= '' then
+    redis.call('ZADD', KEYS[5], ARGV[4], KEYS[3])
+else
+    redis.call('ZREM', KEYS[5], KEYS[3])
+end
+redis.call('SREM', KEYS[4], KEYS[3])
+return 1
+"""
+ACKNOWLEDGE_REQUEST_SCRIPT = OWNERSHIP_GUARD + """
+if ARGV[3] == 'missing' then
+    if redis.call('EXISTS', KEYS[3]) ~= 0 then return 0 end
+    redis.call('ZREM', KEYS[5], KEYS[3])
+else
+    if redis.call('HGET', KEYS[3], 'status') ~= 'ready'
+        or redis.call('HGET', KEYS[3], 'recheck_requested') == '1' then
+        return 0
+    end
+end
+redis.call('SREM', KEYS[4], KEYS[3])
+return 1
+"""
+
+class RequestStore:
+    def __init__(self, claim: RedisLease, policy: RedisLease, key: str):
+        self.claim = claim
+        self.policy = policy
+        self.key = key
+
+    async def ensure_owned(self) -> None:
+        await self.claim.ensure_owned()
+        await self.policy.ensure_owned()
+
+    async def _run(self, script: str, *args) -> None:
+        if self.claim.lost or self.policy.lost:
+            raise LeaseLost("Request lease was lost")
+        result = await self.claim.redis.eval(
+            script, 5, self.claim.name, self.policy.name, self.key,
+            PENDING_REQUESTS_KEY, RECHECK_REQUESTS_KEY,
+            self.claim.token, self.policy.token, *args,
+        )
+        if result != 1:
+            raise LeaseLost("Request ownership was lost or the record changed")
+
+    async def update(self, fields: dict) -> None:
+        await self._run(UPDATE_REQUEST_SCRIPT, json.dumps(fields, ensure_ascii=False))
+
+    async def complete(self, fields: dict, next_check: datetime | None) -> None:
+        await self._run(COMPLETE_REQUEST_SCRIPT, json.dumps(fields, ensure_ascii=False),
+                        str(next_check.timestamp()) if next_check else "")
+
+    async def acknowledge(self, missing: bool = False) -> None:
+        await self._run(ACKNOWLEDGE_REQUEST_SCRIPT, "missing" if missing else "ready")
+
+async def requeue_due_requests(client: Redis) -> int:
+    return await client.eval(
+        REQUEUE_DUE_SCRIPT, 2, RECHECK_REQUESTS_KEY, PENDING_REQUESTS_KEY,
+        datetime.now(timezone.utc).timestamp(),
+    )
+
+async def save_cve_request(client: Redis, payload: CveList) -> str:
+    request_id = str(uuid4())
+    key = f"cve:request:{request_id}"
+    now = datetime.now(timezone.utc).isoformat()
+    fields = {
+        "id": request_id,
+        "cves": json.dumps(payload.cves),
+        "status": RequestStatus.PENDING,
+        "created_at": now,
+        "updated_at": now,
+        "last_error": "",
+        "failed_stage": "",
+        "policy_status": "pending",
+        "lookup_status": "pending",
+        "revision": "0",
+    }
+
+    async with client.pipeline(transaction=True) as pipe:
+        pipe.hset(key, mapping=fields)
+        pipe.sadd(PENDING_REQUESTS_KEY, key)
+        await pipe.execute()
+
+    return request_id
+
+async def get_cve_request(client: Redis, request_id: str) -> RequestResult | None:
+    fields = await client.hgetall(f"cve:request:{request_id}")
+    if not fields:
+        return None
+    if fields["id"] != request_id:
+        raise ValueError("Stored request ID does not match the key")
+    alert = AlertData.model_validate_json(fields["alert"]) if fields.get("alert") else None
+    if fields["status"] == RequestStatus.READY and alert is None:
+        raise ValueError("Ready request has no alert data")
+    if alert is not None and str(alert.request_id) != request_id:
+        raise ValueError("Stored alert belongs to a different request")
+    return RequestResult(
+        request_id=fields["id"],
+        cves=json.loads(fields["cves"]),
+        status=fields["status"],
+        created_at=fields["created_at"],
+        updated_at=fields.get("updated_at"),
+        completed_at=fields.get("completed_at"),
+        last_error=fields.get("last_error") or None,
+        failed_stage=fields.get("failed_stage") or None,
+        alert=alert,
+        policy_status=fields.get("policy_status", "updated" if alert else "pending"),
+        lookup_status=fields.get("lookup_status", "pending"),
+        next_check_at=fields.get("next_check_at") or None,
+        revision=int(fields.get("revision", str(alert.revision if alert else 0))),
+    )

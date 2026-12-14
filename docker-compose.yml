@@ -1,0 +1,104 @@
+services:
+  cve-service:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      INVENTORY_WORKER_URL: ${INVENTORY_WORKER_URL:-http://inventory-worker:8082}
+      INVENTORY_TIMEOUT: ${INVENTORY_TIMEOUT:-300}
+    depends_on:
+      redis:
+        condition: service_healthy
+      inventory-worker:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=2).close()"
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  inventory-worker:
+    build: .
+    command: ["uvicorn", "service.funcs.inventory_worker:app", "--host", "0.0.0.0", "--port", "8082", "--workers", "1"]
+    environment:
+      CODESCORING_URL: ${CODESCORING_URL:-http://mock-codescoring:8081}
+      CODESCORING_TOKEN: ${CODESCORING_TOKEN:-test-token}
+      INVENTORY_TIMEOUT: ${INVENTORY_TIMEOUT:-300}
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8082/openapi.json', timeout=2).close()"
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  redis:
+    image: redis:8.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  mock-codescoring:
+    profiles: ["mock"]
+    build: .
+    command: ["uvicorn", "mock_codescoring:app", "--host", "0.0.0.0", "--port", "8081"]
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - ./dev/mock_codescoring.py:/app/mock_codescoring.py:ro
+      - ./dev/policy.json:/app/policy.json:ro
+      - ./dev/discovery.json:/app/discovery.json:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/openapi.json', timeout=2).close()"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  worker:
+    profiles: ["worker", "mock"]
+    build: .
+    command: ["python", "-m", "service.funcs.worker"]
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      CODESCORING_URL: ${CODESCORING_URL:-http://mock-codescoring:8081}
+      CODESCORING_TOKEN: ${CODESCORING_TOKEN:-test-token}
+      CODESCORING_POLICY_ID: ${CODESCORING_POLICY_ID:-1}
+      CODESCORING_CVE_LIST_PATH: ${CODESCORING_CVE_LIST_PATH:-/children/0/value/items}
+      WORKER_POLL_INTERVAL: ${WORKER_POLL_INTERVAL:-5}
+      CVE_RECORD_URL: ${CVE_RECORD_URL:-https://cveawg.mitre.org}
+      GITHUB_ADVISORY_URL: ${GITHUB_ADVISORY_URL:-https://api.github.com}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      OSV_URL: ${OSV_URL:-https://api.osv.dev}
+      CVE_RECHECK_INTERVAL: ${CVE_RECHECK_INTERVAL:-3600}
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  redis-data:
