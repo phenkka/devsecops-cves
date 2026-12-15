@@ -5,12 +5,8 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      INVENTORY_WORKER_URL: ${INVENTORY_WORKER_URL:-http://inventory-worker:8082}
-      INVENTORY_TIMEOUT: ${INVENTORY_TIMEOUT:-300}
     depends_on:
       redis:
-        condition: service_healthy
-      inventory-worker:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
@@ -19,25 +15,6 @@ services:
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=2).close()"
-      interval: 30s
-      timeout: 3s
-      retries: 3
-      start_period: 10s
-
-  inventory-worker:
-    build: .
-    command: ["uvicorn", "service.funcs.inventory_worker:app", "--host", "0.0.0.0", "--port", "8082", "--workers", "1"]
-    environment:
-      CODESCORING_URL: ${CODESCORING_URL:-http://mock-codescoring:8081}
-      CODESCORING_TOKEN: ${CODESCORING_TOKEN:-test-token}
-      INVENTORY_TIMEOUT: ${INVENTORY_TIMEOUT:-300}
-    restart: unless-stopped
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8082/openapi.json', timeout=2).close()"
       interval: 30s
       timeout: 3s
       retries: 3

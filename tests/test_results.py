@@ -98,8 +98,7 @@ def test_corrupt_storage_is_not_reported_as_success(client, record, changes):
 
 def test_both_routes_are_documented(client):
     spec = client.get("/openapi.json").json()
-    assert "/cves" in spec["paths"]
-    assert "/cves/{request_id}" in spec["paths"]
+    assert set(spec["paths"]) == {"/cves", "/cves/{request_id}"}
     assert "ready" in spec["components"]["schemas"]["RequestStatus"]["enum"]
 
 
@@ -213,3 +212,10 @@ def test_malformed_saved_location_is_reported_as_corrupt_data(client, record):
     response = client.get(f"/cves/{REQUEST_ID}")
     assert response.status_code == 500
     assert response.json() == {"detail": "Stored request data is invalid"}
+
+
+def test_removed_inventory_route_returns_404_without_redis_operations(client, redis_client):
+    response = client.get("/inventory")
+    assert response.status_code == 404
+    redis_client.hgetall.assert_not_called()
+    redis_client.pipeline.assert_not_called()

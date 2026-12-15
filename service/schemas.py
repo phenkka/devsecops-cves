@@ -129,15 +129,3 @@ class AlertResult(BaseModel):
 
 class CveRequestResult(RequestResult):
     alert: AlertResult | None = None
-
-
-class InventoryComponent(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    name: str = Field(min_length=1)
-    version: str | None
-    purl: str | None
-    technology: str = Field(min_length=1)
-
-class InventoryResult(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    components: list[InventoryComponent]

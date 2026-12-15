@@ -4,8 +4,6 @@ FastAPI-сервис для приёма списков CVE и временно�
 
 Схема взаимодействия с внешним сервисом: [CVE в политику и поиск проектов по компоненту](docs/integration.md).
 Приём CVE: `POST /cves`; чтение результата: `GET /cves/{request_id}`.
-Сбор компонентов по запросу: [`GET /inventory`](docs/inventory.md).
-Закрытие соединения отменяет текущий сбор; worker остаётся готов к следующему запросу.
 
 ## Docker Compose
 
@@ -20,9 +18,7 @@ docker compose up --build -d --wait
 
 Сервис: http://127.0.0.1:8000, Swagger UI: http://127.0.0.1:8000/docs.
 Порты API (8000) и Redis (6379) опубликованы только на локальном интерфейсе хоста.
-API запускается после успешных healthcheck Redis и inventory-worker.
-`inventory-worker` запускается отдельным процессом и собирает данные только по запросу;
-его порт 8082 доступен внутри сети Compose и не опубликован на хосте.
+API запускается после успешного healthcheck Redis.
 
 ```bash
 docker compose ps
@@ -188,8 +184,6 @@ service/
         add_cves.py        # дополнение списка CVE в политике
         prepare_alert.py   # подготовка данных алерта
         worker.py          # обработка CVE, статусы и повторные попытки
-        collect_inventory.py # сбор компонентов проектов и контейнеров
-        inventory_worker.py  # отдельный HTTP-worker для сбора по запросу
         utils/
             __init__.py
             cve_records.py   # чтение первичной записи CVE.org/CNA
@@ -197,12 +191,10 @@ service/
             advisories.py    # отдельные HTTP-клиенты GitHub и OSV
             advisory_matching.py # координаты и правила версий GitHub/OSV
             leases.py        # захват, продление и освобождение блокировок
-            cancellation.py  # отмена операции при разрыве HTTP-соединения
     routes/
         __init__.py
         receive.py         # POST /cves
         results.py         # GET /cves/{request_id}
-        inventory.py       # GET /inventory, ожидание отдельного worker
 tests/
     test_cves.py
 requirements.txt           # рабочие и тестовые зависимости
@@ -223,8 +215,8 @@ docker-compose.yml
 сохраняет статусы и результаты, повторяет незавершённые этапы.
 `CodeScoringClient` в `service/codescoring.py` выполняет запросы к API;
 получение текущего списка, объединение CVE и отправка обновления собраны в `funcs/add_cves.py`.
-Для обработки CVE используется один worker; отдельный `inventory-worker` обслуживает
-сбор компонентов. Оба используют общий `CodeScoringClient` для любого сервера.
+Для обработки CVE используется один worker. Worker и команда проверки связи
+используют общий `CodeScoringClient` для любого сервера.
 Клиент выполняет GET/PATCH `/api/policies/{id}/` с `Authorization: Token <token>`.
 Отдельного mock-клиента, проверки `is_mock` и ограничений на имя сервера/порт нет.
 HTTP-клиент создаётся в одном месте, которое используют worker и проверка связи.
@@ -381,7 +373,7 @@ docker compose exec redis redis-cli SMEMBERS cve:pending
 Профиль `mock` включает тестовый HTTP-сервер и тот же worker. Сам профиль не меняет
 адреса источников: для полностью локальной проверки они задаются выше. Параметры
 из окружения или `.env` имеют приоритет над значениями Compose по умолчанию.
-Обычный запуск без профиля сохраняет заявки в Redis и запускает inventory-worker.
+Обычный запуск без профиля поднимает API и Redis, сохраняет заявки, но не обрабатывает их.
 Обработчик CVE `worker` запускается только с профилем `worker` или `mock`.
 Чтобы рассмотреть запись до отправки, остановите worker через `docker compose stop worker`,
 после проверки включите через `docker compose --profile mock up -d worker`.
