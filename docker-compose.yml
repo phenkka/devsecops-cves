@@ -56,6 +56,25 @@ services:
       retries: 5
       start_period: 5s
 
+  mock-defectdojo:
+    profiles: ["dojo-mock"]
+    build: .
+    command: ["uvicorn", "mock_defectdojo:app", "--host", "0.0.0.0", "--port", "8083"]
+    ports:
+      - "127.0.0.1:8083:8083"
+    volumes:
+      - ./dev/mock_defectdojo.py:/app/mock_defectdojo.py:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8083/openapi.json', timeout=2).close()"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
   worker:
     profiles: ["worker", "mock"]
     build: .
@@ -72,6 +91,10 @@ services:
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       OSV_URL: ${OSV_URL:-https://api.osv.dev}
       CVE_RECHECK_INTERVAL: ${CVE_RECHECK_INTERVAL:-3600}
+      DEFECTDOJO_ENABLED: ${DEFECTDOJO_ENABLED:-false}
+      DEFECTDOJO_URL: ${DEFECTDOJO_URL:-}
+      DEFECTDOJO_TOKEN: ${DEFECTDOJO_TOKEN:-}
+      DEFECTDOJO_RETRY_INTERVAL: ${DEFECTDOJO_RETRY_INTERVAL:-60}
     depends_on:
       redis:
         condition: service_healthy

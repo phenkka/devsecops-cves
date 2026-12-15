@@ -59,6 +59,22 @@ class AlertData(BaseModel):
     revision: int = Field(default=1, ge=1)
     cves: list[AlertCve]
 
+class DefectDojoFinding(BaseModel):
+    cve: CveId
+    project_id: int
+    dependency_id: int
+    test_id: int | None = None
+    finding_id: int | None = None
+    status: Literal["synced", "error"]
+    error: str | None = None
+
+class DefectDojoDelivery(BaseModel):
+    status: Literal["pending", "partial", "synced"]
+    revision: int
+    findings: list[DefectDojoFinding] = Field(default_factory=list)
+    updated_at: datetime | None = None
+    next_retry_at: datetime | None = None
+
 class RequestResult(BaseModel):
     request_id: UUID
     cves: list[CveId]
@@ -69,6 +85,7 @@ class RequestResult(BaseModel):
     last_error: str | None = None
     failed_stage: Literal["discovery", "policy", "alert"] | None = None
     alert: AlertData | None = None
+    defectdojo: DefectDojoDelivery | None = None
     policy_status: Literal["pending", "updated"] = "pending"
     lookup_status: LookupStatus = "pending"
     next_check_at: datetime | None = None

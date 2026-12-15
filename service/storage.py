@@ -2,12 +2,13 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 from redis.asyncio import Redis
-from service.schemas import AlertData, CveList, RequestResult, RequestStatus
+from service.schemas import AlertData, CveList, DefectDojoDelivery, RequestResult, RequestStatus
 from service.funcs.utils.leases import LeaseLost, RedisLease
 
 
 PENDING_REQUESTS_KEY = "cve:pending"
 RECHECK_REQUESTS_KEY = "cve:recheck"
+DEFECTDOJO_PENDING_KEY = "cve:defectdojo:pending"
 
 REQUEUE_DUE_SCRIPT = """
 local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 100)
@@ -41,13 +42,30 @@ for field, value in pairs(fields) do
 end
 """
 UPDATE_REQUEST_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + "return 1"
-COMPLETE_REQUEST_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + """
+COMPLETE_REQUEST_BODY = """
 if ARGV[4] ~= '' then
     redis.call('ZADD', KEYS[5], ARGV[4], KEYS[3])
 else
     redis.call('ZREM', KEYS[5], KEYS[3])
 end
 redis.call('SREM', KEYS[4], KEYS[3])
+"""
+COMPLETE_REQUEST_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + COMPLETE_REQUEST_BODY + "return 1"
+COMPLETE_WITH_DEFECTDOJO_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + COMPLETE_REQUEST_BODY + """
+redis.call('ZADD', KEYS[6], ARGV[5], KEYS[3])
+return 1
+"""
+FINISH_DEFECTDOJO_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + """
+if ARGV[4] ~= '' then
+    redis.call('ZADD', KEYS[6], ARGV[4], KEYS[3])
+else
+    redis.call('ZREM', KEYS[6], KEYS[3])
+end
+return 1
+"""
+ACK_MISSING_DEFECTDOJO_SCRIPT = OWNERSHIP_GUARD + """
+if redis.call('EXISTS', KEYS[3]) ~= 0 then return 0 end
+redis.call('ZREM', KEYS[6], KEYS[3])
 return 1
 """
 ACKNOWLEDGE_REQUEST_SCRIPT = OWNERSHIP_GUARD + """
@@ -74,23 +92,32 @@ class RequestStore:
         await self.claim.ensure_owned()
         await self.policy.ensure_owned()
 
-    async def _run(self, script: str, *args) -> None:
+    async def _run(self, script: str, *args, extra_keys: tuple = ()) -> None:
         if self.claim.lost or self.policy.lost:
             raise LeaseLost("Request lease was lost")
-        result = await self.claim.redis.eval(
-            script, 5, self.claim.name, self.policy.name, self.key,
-            PENDING_REQUESTS_KEY, RECHECK_REQUESTS_KEY,
-            self.claim.token, self.policy.token, *args,
-        )
+        keys = [self.claim.name, self.policy.name, self.key,
+                PENDING_REQUESTS_KEY, RECHECK_REQUESTS_KEY, *extra_keys]
+        result = await self.claim.redis.eval(script, len(keys), *keys, self.claim.token, self.policy.token, *args)
         if result != 1:
             raise LeaseLost("Request ownership was lost or the record changed")
 
     async def update(self, fields: dict) -> None:
         await self._run(UPDATE_REQUEST_SCRIPT, json.dumps(fields, ensure_ascii=False))
 
-    async def complete(self, fields: dict, next_check: datetime | None) -> None:
-        await self._run(COMPLETE_REQUEST_SCRIPT, json.dumps(fields, ensure_ascii=False),
-                        str(next_check.timestamp()) if next_check else "")
+    async def complete(self, fields: dict, next_check: datetime | None, defectdojo_at: datetime | None = None) -> None:
+        args = [json.dumps(fields, ensure_ascii=False), str(next_check.timestamp()) if next_check else ""]
+        if defectdojo_at is None:
+            await self._run(COMPLETE_REQUEST_SCRIPT, *args)
+        else:
+            await self._run(COMPLETE_WITH_DEFECTDOJO_SCRIPT, *args, str(defectdojo_at.timestamp()),
+                            extra_keys=(DEFECTDOJO_PENDING_KEY,))
+
+    async def finish_defectdojo(self, fields: dict, retry_at: datetime | None, missing: bool = False) -> None:
+        if missing:
+            await self._run(ACK_MISSING_DEFECTDOJO_SCRIPT, extra_keys=(DEFECTDOJO_PENDING_KEY,))
+        else:
+            await self._run(FINISH_DEFECTDOJO_SCRIPT, json.dumps(fields, ensure_ascii=False),
+                            str(retry_at.timestamp()) if retry_at else "", extra_keys=(DEFECTDOJO_PENDING_KEY,))
 
     async def acknowledge(self, missing: bool = False) -> None:
         await self._run(ACKNOWLEDGE_REQUEST_SCRIPT, "missing" if missing else "ready")
@@ -146,6 +173,7 @@ async def get_cve_request(client: Redis, request_id: str) -> RequestResult | Non
         last_error=fields.get("last_error") or None,
         failed_stage=fields.get("failed_stage") or None,
         alert=alert,
+        defectdojo=DefectDojoDelivery.model_validate_json(fields["defectdojo"]) if fields.get("defectdojo") else None,
         policy_status=fields.get("policy_status", "updated" if alert else "pending"),
         lookup_status=fields.get("lookup_status", "pending"),
         next_check_at=fields.get("next_check_at") or None,

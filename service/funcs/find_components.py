@@ -14,6 +14,23 @@ from service.funcs.utils.purl_matching import (
 )
 
 
+def severity_label(value) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("pk")
+    if not isinstance(value, str):
+        return None
+    return {"CRITICAL": "Critical", "HIGH": "High", "MEDIUM": "Medium", "MODERATE": "Medium",
+            "LOW": "Low", "INFO": "Info", "INFORMATIONAL": "Info"}.get(value.upper())
+
+
+def codescoring_severity(vulnerability: dict) -> str | None:
+    for version in (4, 3, 2):
+        severity = severity_label(vulnerability.get(f"cvss{version}_severity"))
+        if severity:
+            return severity
+    return None
+
+
 def finding_location(item: dict) -> dict:
     return {
         "files": item.get("files"),
@@ -59,6 +76,7 @@ def normalize_finding(item: dict, source: str = "codescoring_cve") -> dict:
         "evidence": [{
             "source": source,
             "fixed_version": item.get("fixed_version"),
+            "severity": codescoring_severity(item.get("vulnerability") or {}),
             "reachable": item.get("reachable"),
             "triage_status": item.get("triage_status"),
             "reachability_status": item.get("reachability_status"),
@@ -123,6 +141,13 @@ async def discover_from_cna(client: CodeScoringClient, records: CveRecordClient,
                 constraints = {name: product[name] for name in (
                     "platforms", "modules", "programFiles", "programRoutines",
                 ) if product.get(name)}
+                metrics = record["containers"]["cna"].get("metrics", [])
+                severities = [severity_label(value.get("baseSeverity"))
+                              for metric in metrics if isinstance(metric, dict)
+                              for name, value in metric.items()
+                              if name in {"cvssV4_0", "cvssV3_1", "cvssV3_0"} and isinstance(value, dict)]
+                known = [value for value in severities if value]
+                finding["evidence"][0]["severity"] = min(known, key=["Critical", "High", "Medium", "Low", "Info"].index) if known else None
                 finding["evidence"][0]["conditions"] = constraints
                 finding["evidence"][0]["version_rules"] = product.get("versions", [])
                 if constraints:
@@ -198,8 +223,10 @@ async def match_advisory_packages(client: CodeScoringClient, rows: list[dict], s
                     continue
                 purl = versioned_purl(base, installed, version)
                 for finding in await find_projects_by_purl(client, purl, f"{source}_purl"):
+                    metadata = record.get("database_specific")
+                    reported = record.get("severity") if source == "github" else metadata.get("severity") if isinstance(metadata, dict) else None
                     finding["evidence"][0].update(
-                        advisory_id=identifier,
+                        severity=severity_label(reported), advisory_id=identifier,
                         version_rules=affected.get("vulnerable_version_range") if source == "github" else {
                             "ranges": affected.get("ranges", []), "versions": affected.get("versions", []),
                         },

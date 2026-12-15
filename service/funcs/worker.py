@@ -7,10 +7,12 @@ import httpx
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from service.funcs.add_cves import add_cves
+from service.defectdojo import create_defectdojo_client
+from service.funcs.send_defectdojo import deliver_request
 from service.codescoring import CodeScoringClient, CodeScoringError, create_codescoring_client
 from service.redis_client import create_redis_client
 from service.schemas import AlertData, CveList, RequestStatus
-from service.storage import PENDING_REQUESTS_KEY, RequestStore, requeue_due_requests
+from service.storage import DEFECTDOJO_PENDING_KEY, PENDING_REQUESTS_KEY, RequestStore, requeue_due_requests
 from service.funcs.utils.leases import LeaseLost, hold_lease
 from service.funcs.utils.cve_records import CveRecordClient, CveRecordError, create_cve_record_client
 from service.funcs.find_components import discover_cve, summarize_lookup
@@ -30,7 +32,7 @@ async def set_status(store: RequestStore, status: RequestStatus, **fields: str) 
 
 async def process_request(
     redis: Redis, codescoring: CodeScoringClient, key: str, records: CveRecordClient,
-    advisories: AdvisoryClients, recheck_interval: float = 3600,
+    advisories: AdvisoryClients, recheck_interval: float = 3600, defectdojo_enabled: bool = False,
 ) -> bool:
     if not 0 < recheck_interval <= 2592000:
         raise ValueError("Recheck interval must be between 0 and 2592000 seconds")
@@ -42,14 +44,14 @@ async def process_request(
                 if policy is None:
                     return False
                 store = RequestStore(claim, policy, key)
-                return await process_claimed_request(redis, codescoring, key, records, advisories, recheck_interval, store)
+                return await process_claimed_request(redis, codescoring, key, records, advisories, recheck_interval, store, defectdojo_enabled)
     except LeaseLost:
         logger.warning("Request %s retained: lease ownership was lost", key)
         return False
 
 async def process_claimed_request(
     redis: Redis, codescoring: CodeScoringClient, key: str, records: CveRecordClient,
-    advisories: AdvisoryClients, recheck_interval: float, store: RequestStore,
+    advisories: AdvisoryClients, recheck_interval: float, store: RequestStore, defectdojo_enabled: bool = False,
 ) -> bool:
     fields = await redis.hgetall(key)
     if not fields:
@@ -140,6 +142,14 @@ async def process_claimed_request(
     needs_recheck = any(discovery[cve].get("needs_recheck", summarize_lookup(discovery[cve]) != "confirmed")
                         for cve in cves)
     next_check = now + timedelta(seconds=recheck_interval) if needs_recheck else None
+    delivery_fields = {}
+    defectdojo_at = None
+    if defectdojo_enabled:
+        delivery = json.loads(fields.get("defectdojo") or "{}")
+        if delivery.get("revision") != revision:
+            delivery.update(status="pending", revision=revision, next_retry_at=None)
+            delivery_fields["defectdojo"] = json.dumps(delivery, ensure_ascii=False)
+            defectdojo_at = now
     await store.complete({
         "status": RequestStatus.READY,
         "alert": alert.model_dump_json(),
@@ -152,7 +162,8 @@ async def process_claimed_request(
         "revision": str(revision),
         "next_check_at": next_check.isoformat() if next_check else "",
         "recheck_requested": "0",
-    }, next_check)
+        **delivery_fields,
+    }, next_check, defectdojo_at)
     logger.info("Request %s ready; alert data retained", key)
     return True
 
@@ -164,12 +175,16 @@ async def run_worker() -> None:
     cve_list_path = os.environ["CODESCORING_CVE_LIST_PATH"]
     interval = float(os.getenv("WORKER_POLL_INTERVAL", "5"))
     recheck_interval = float(os.getenv("CVE_RECHECK_INTERVAL", "3600"))
+    dojo_retry = float(os.getenv("DEFECTDOJO_RETRY_INTERVAL", "60"))
+    if not 0 < dojo_retry <= 86400:
+        raise ValueError("DefectDojo retry interval must be between 0 and 86400 seconds")
     if not 0 < recheck_interval <= 2592000:
         raise ValueError("Recheck interval must be between 0 and 2592000 seconds")
     if not 0 < interval <= 3600:
         raise ValueError("Worker poll interval must be between 0 and 3600 seconds")
 
     async with (
+        create_defectdojo_client() as defectdojo,
         create_codescoring_client(url, token, policy_id, cve_list_path) as codescoring,
         create_cve_record_client(records_url) as records,
         create_advisory_clients(
@@ -186,9 +201,16 @@ async def run_worker() -> None:
                     await requeue_due_requests(redis)
                     async for key in redis.sscan_iter(PENDING_REQUESTS_KEY, count=100):
                         try:
-                            await process_request(redis, codescoring, key, records, advisories, recheck_interval)
+                            await process_request(redis, codescoring, key, records, advisories, recheck_interval, defectdojo is not None)
                         except (RedisError, httpx.HTTPError, CodeScoringError, CveRecordError, ValueError, KeyError, TypeError) as exc:
                             logger.warning("Request %s retained: %s", key, type(exc).__name__)
+                    if defectdojo is not None:
+                        due = await redis.zrangebyscore(DEFECTDOJO_PENDING_KEY, "-inf", datetime.now(timezone.utc).timestamp(), start=0, num=1)
+                        for key in due:
+                            try:
+                                await deliver_request(redis, defectdojo, key, str(codescoring.http.base_url).rstrip("/"), dojo_retry)
+                            except (RedisError, ValueError, KeyError, TypeError) as exc:
+                                logger.warning("DefectDojo request %s retained: %s", key, type(exc).__name__)
                 except RedisError as exc:
                     logger.warning("Redis unavailable: %s", type(exc).__name__)
                 await asyncio.sleep(interval)
