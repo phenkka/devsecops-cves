@@ -20,7 +20,8 @@
    дают `high`. Если положительных признаков нет — `normal`. Никакие CVE не исключаются.
 
 У одной CVE может быть несколько проектов: повышается приоритет только совпавших проектов.
-На уровне CVE стоит `high`, если хотя бы один её проект получил `high`.
+На уровне CVE возвращается `severity` из источника уязвимости. Повышенный приоритет
+доставки `alert_priority` относится к конкретному проекту и не меняет `severity`.
 В рамках одной ревизии список конечных точек читается один раз для каждого проекта,
 даже если в нём несколько CVE/компонентов. Один и тот же HTTP-клиент используется для
 локальной заглушки и настоящего ДД. `main` и `cves` больше не используются.
@@ -87,50 +88,84 @@ URL — origin без `/api/v2/`. Токен API v2 хранится в `.env`, 
 
 ## Результат
 
-В каждом `alert.cves[]` есть `priority`: `normal` или `high`.
-В каждом `matches[]` дополнительно возвращаются:
+В каждом `alert.cves[]` есть `cve`, `severity` и `severity_source`.
+`severity` — критичность CVE: `info`, `low`, `medium`, `high`, `critical` или `null`,
+если источники не сообщили её явно. Она не рассчитывается из внешней доступности.
+Для новых проверок порядок источников: CodeScoring → CNA → GitHub → OSV;
+свежие оценки предпочтительнее сохранённых при сбое. Внутри CodeScoring используется
+явная категория CVSS 4, затем 3, затем 2; внутри CNA — CVSS 4, 3.1, 3.0.
+При нескольких оценках одной версии в одном источнике берётся максимальная.
+Текст описания и вектор CVSS не разбираются. Старые записи без оценки возвращают
+`severity=null`; для получения оценки можно отправить новую заявку.
+
+В каждом `matches[]` первыми идут `project` и `component`, затем контекст алерта:
 
 ```json
 {
-  "priority": "high",
-  "priority_reasons": ["endpoint_domain"],
+  "project": {"pk": 1, "name": "example/orders-api", "version_pk": 101, "version_name": "main"},
+  "component": {"name": "opentelemetry.api", "version": "1.9.0", "purl": "pkg:nuget/opentelemetry.api@1.9.0", "technology": "C#"},
+  "alert_priority": "high",
+  "alert_priority_reasons": ["endpoint_domain"],
   "external": false,
-  "deployed_regions": ["RU", "BY", "KZ", "AE", "SA", "QA"],
-  "priority_check": "checked",
-  "priority_stale": false,
-  "priority_endpoints": [
-    {"id":1,"host":"api.goldapple.ru","protocol":"https","port":443,
-     "path":"orders","status":"Active","matched_domain":"goldapple.ru"}
-  ]
+  "deployed_regions": ["RU", "BY", "KZ"],
+  "defectdojo": {
+    "product_id": 100,
+    "product_url": "https://dojo.example.test/product/100",
+    "check_status": "checked",
+    "using_previous_result": false,
+    "metadata_status": "checked",
+    "endpoints_status": "checked",
+    "total_endpoint_count": 300,
+    "matching_endpoint_count": 291,
+    "matching_domains": [{
+      "host": "api.goldapple.ru",
+      "matched_domain": "goldapple.ru",
+      "endpoint_count": 291,
+      "endpoints_url": "https://dojo.example.test/api/v2/endpoints/?product=100&host=api.goldapple.ru"
+    }],
+    "error": null
+  }
 }
 ```
 
-Это фрагмент совпадения: поля проекта, компонента, PURL, файлов и источников остаются.
-`matched_domain` объясняет, почему приоритет повышен. Userinfo, query и fragment
-конечных точек в результат не включаются.
+Это фрагмент совпадения: файлы, исправленные версии, достижимость, источники и условия
+применимости также возвращаются. ID проекта CodeScoring и ID Product ДД относятся
+к разным системам. Ссылка `product_url` ведёт на Product ДД; карточки уязвимости и Test
+не создаются. Маршрут Product подтверждён [официальными URL DefectDojo](https://github.com/DefectDojo/django-DefectDojo/blob/master/dojo/asset/urls.py).
 
-Поле верхнего уровня `defectdojo` содержит состояние проверки, домены правила,
-проекты CodeScoring с ID Product, количество конечных точек, совпавшие точки,
-время проверки, ошибки, исключённые проекты и время следующей попытки.
-В `defectdojo.projects[]` также возвращаются `external`, `deployed_regions`,
-`priority_reasons`, `metadata_status`, `endpoints_status`, `metadata_stale`, `endpoints_stale`.
-`priority_reasons` объясняет, каким признаком получен high, в том числе когда подходящих
-конечных точек нет, а EXTERNAL=TRUE.
+`matching_domains` группирует совпавшие конечные точки по hostname, без длинных путей
+и повторения всех ID. `endpoint_count` — число различных записей конечных точек ДД
+для этого hostname. Это не число подтверждённых уязвимых HTTP-маршрутов: связь CVE
+с проектом найдена через компоненты, а домены используются для приоритета алерта.
+`endpoints_url` открывает API списка конечных точек, отфильтрованный по Product и host;
+для него нужна авторизация ДД и может потребоваться пагинация. Регистр и завершающая
+точка hostname нормализуются при группировке.
 
-- `defectdojo=null`, `priority_check=disabled`: проверка для заявки не назначалась.
-- `pending`: ожидает или выполняется. Пока нет подтверждения, обычный алерт доступен.
-- `checked`: все найденные проекты проверены; это не подтверждение отсутствия уязвимости.
-- `partial`: есть ошибки или пропущенные проекты.
-- У проекта `error`: проверка не завершена, назначается повтор.
-- У проекта `skipped`: Product не найден или имена неоднозначны; повторов для него в этой заявке нет.
+Ссылки строятся из сохранённого адреса ДД; старые записи используют `DEFECTDOJO_URL`
+процесса API. Compose передаёт этот публичный адрес также API, без токена.
+Если адрес отсутствует или некорректен, ссылки равны `null`, ID остаются.
+При чтении результата дополнительные запросы в ДД не выполняются.
 
-`normal` с `error`/`pending`/`skipped` не означает, что домены проверены и отсутствуют.
-Надо учитывать `priority_check`. Если прежняя успешная проверка давала `high`, а
-обновление не удалось, соответствующие доказательства сохраняются с `priority_stale=true`;
-приоритет автоматически не понижается на основании сетевой ошибки.
-Ошибки не скрывают положительный признак, который удалось прочитать в текущей попытке.
-Например, при свежем EXTERNAL=TRUE и недоступных конечных точках будет high с причиной
-external, `metadata_status=checked`, `endpoints_status=error` и назначенным повтором.
+Верхний `defectdojo` — краткая сводка: `status`, `project_count`,
+`pending_project_count`, `checked_project_count`, `error_project_count`,
+`skipped_project_count`, `updated_at`, `next_retry_at`. Подробности находятся только
+рядом с соответствующим совпадением CVE и проекта; второй полный список проектов
+и маршрутов не возвращается. Ошибки проекта доступны в `matches[].defectdojo.error`.
+
+- `defectdojo=null`, у совпадения `check_status=disabled`: проверка не назначалась.
+- `pending`: ожидает или выполняется. Обычный алерт уже доступен.
+- `checked`: проверка ДД завершена; это не подтверждение отсутствия уязвимости.
+- Верхний `partial`: есть ошибки или пропущенные проекты.
+- У проекта `check_status=error`: проверка не завершена, назначается повтор.
+- У проекта `check_status=skipped`: Product не найден или имена неоднозначны; повторов в этой заявке нет.
+
+`alert_priority=normal` с `error`/`pending`/`skipped` не означает, что внешняя
+доступность исключена. `using_previous_result=true` означает, что приоритет использует
+сведения предыдущей проверки. Отдельные признаки `metadata_using_previous_result`
+и `endpoints_using_previous_result` уточняют, какие части ответа сохранены.
+Положительные признаки при сетевой ошибке не сбрасываются. Например, свежий
+EXTERNAL=TRUE с недоступными конечными точками даёт `alert_priority=high`,
+причину `external`, `metadata_status=checked`, `endpoints_status=error` и повтор.
 
 `status=ready` означает готовность основной обработки CVE, даже если проверка ДД
 ещё идёт. `revision` относится к базовому алерту. При завершении обогащения приоритет
@@ -201,8 +236,8 @@ curl.exe "http://localhost:8000/cves/ID_ИЗ_ОТВЕТА" | ConvertFrom-Json | 
 curl.exe "http://localhost:8083/api/v2/endpoints/?product=100" -H "Authorization: Token dojo-test-token" | ConvertFrom-Json | ConvertTo-Json -Depth 100
 ```
 
-Дождитесь `defectdojo.status=checked`: первая CVE должна иметь `high`, вторая —
-`normal`, обе остаются в алерте. Никаких Findings, Test или Engagement сервис не создаёт.
+Дождитесь `defectdojo.status=checked`: совпадения первой CVE должны иметь `alert_priority=high`, второй —
+`alert_priority=normal`, обе остаются в алерте. Никаких Findings, Test или Engagement сервис не создаёт.
 
 Быстрые тесты:
 

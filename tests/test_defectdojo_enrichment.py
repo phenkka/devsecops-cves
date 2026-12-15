@@ -85,10 +85,10 @@ def test_pipeline_keeps_all_alerts_and_raises_only_matching_project_priority(doj
             by_cve = {row.cve: row for row in result.alert.cves}
             first = by_cve["CVE-2026-40894"]
             second = by_cve["CVE-2026-1234567"]
-            assert first.priority == "high" and second.priority == "normal"
-            assert first.matches[0].priority_check == second.matches[0].priority_check == "checked"
-            assert {row.host for row in first.matches[0].priority_endpoints} == {"api.goldapple.ru", "plaid-orders.goldapple.kz"}
-            assert second.matches[0].priority_endpoints == [] and second.matches
+            assert first.matches[0].alert_priority == "high" and second.matches[0].alert_priority == "normal"
+            assert first.matches[0].defectdojo.check_status == second.matches[0].defectdojo.check_status == "checked"
+            assert {row.host for row in first.matches[0].defectdojo.matching_domains} == {"api.goldapple.ru", "plaid-orders.goldapple.kz"}
+            assert second.matches[0].defectdojo.matching_domains == [] and second.matches
             assert await case.redis.zscore(case.queue, key) is None
             assert before == (case.dd.state.products, case.dd.state.endpoints)
             assert len(case.dd.state.requests) == 4 and all(method == "GET" for method, _, _ in case.dd.state.requests)
@@ -113,9 +113,9 @@ def test_missing_or_duplicate_product_is_logged_and_not_retried_for_request(dojo
                 case.dd.state.products[300] = {**product, "id": 300}
             assert not await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.alert.cves[0].matches and result.alert.cves[0].priority == "normal"
-            assert result.alert.cves[0].matches[0].priority_check == "skipped"
-            assert result.defectdojo.projects[0].status == "skipped" and result.defectdojo.next_retry_at is None
+            assert result.alert.cves[0].matches and result.alert.cves[0].matches[0].alert_priority == "normal"
+            assert result.alert.cves[0].matches[0].defectdojo.check_status == "skipped"
+            assert result.defectdojo.skipped_project_count == 1 and result.defectdojo.next_retry_at is None
             assert await case.redis.zscore(case.queue, key) is None
             count = len(case.dd.state.requests)
             case.dd.state.products[100] = product
@@ -142,8 +142,8 @@ def test_dd_outage_does_not_change_base_alert_policy_or_cve_recheck_and_schedule
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
             assert result.status == "ready" and len(result.alert.cves) == 2
             assert result.defectdojo.status == "partial" and result.defectdojo.next_retry_at
-            assert result.defectdojo.projects[0].error == "DefectDojo HTTP 503"
-            assert result.alert.cves[0].matches[0].priority_check == "error"
+            assert result.alert.cves[0].matches[0].defectdojo.error == "DefectDojo HTTP 503"
+            assert result.alert.cves[0].matches[0].defectdojo.check_status == "error"
             assert await case.redis.zscore(case.queue, key) is not None
     asyncio.run(scenario())
 
@@ -178,8 +178,8 @@ def test_cves_in_one_project_share_one_read_and_need_no_known_severity(dojo_case
             key = await case.enqueue(["CVE-2026-40894", "CVE-2026-7654321"])
             assert await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert len(case.dd.state.requests) == 2 and len(result.defectdojo.projects) == 1
-            assert len(result.alert.cves) == 2 and all(row.priority == "high" for row in result.alert.cves)
+            assert len(case.dd.state.requests) == 2 and result.defectdojo.project_count == 1
+            assert len(result.alert.cves) == 2 and all(row.matches[0].alert_priority == "high" for row in result.alert.cves)
     asyncio.run(scenario())
 
 
@@ -218,13 +218,13 @@ def test_new_revision_preserves_high_priority_as_stale_until_successful_refresh(
             assert await case.process(key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
             assert result.revision == 2 and result.defectdojo.status == "pending"
-            assert all(row.priority == "high" for row in result.alert.cves)
-            assert all(row.matches[0].priority_stale and row.matches[0].priority_check == "pending" for row in result.alert.cves)
+            assert all(row.matches[0].alert_priority == "high" for row in result.alert.cves)
+            assert all(row.matches[0].defectdojo.using_previous_result and row.matches[0].defectdojo.check_status == "pending" for row in result.alert.cves)
             case.dd.state.endpoints = {}
             assert await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert all(row.priority == "normal" for row in result.alert.cves)
-            assert all(not row.matches[0].priority_stale for row in result.alert.cves)
+            assert all(row.matches[0].alert_priority == "normal" for row in result.alert.cves)
+            assert all(not row.matches[0].defectdojo.using_previous_result for row in result.alert.cves)
     asyncio.run(scenario())
 
 
@@ -252,8 +252,8 @@ def test_empty_matches_do_not_query_dd_and_do_not_remove_the_cve(dojo_case):
             key = await case.enqueue(["CVE-2099-9999999"])
             assert await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.defectdojo.status == "checked" and result.defectdojo.projects == []
-            assert len(result.alert.cves) == 1 and result.alert.cves[0].priority == "normal"
+            assert result.defectdojo.status == "checked" and result.defectdojo.project_count == 0
+            assert len(result.alert.cves) == 1 and result.alert.cves[0].matches == []
             assert case.dd.state.requests == []
     asyncio.run(scenario())
 
@@ -264,7 +264,7 @@ def test_disabled_dd_preserves_base_pipeline_and_does_not_enqueue(dojo_case):
             key = await case.enqueue(enabled=False)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
             assert result.status == "ready" and result.defectdojo is None
-            assert all(match.priority_check == "disabled" for row in result.alert.cves for match in row.matches)
+            assert all(match.defectdojo.check_status == "disabled" for row in result.alert.cves for match in row.matches)
             assert await case.redis.zcard(case.queue) == 0
     asyncio.run(scenario())
 
@@ -354,8 +354,8 @@ def test_domain_rule_change_rechecks_project_instead_of_using_old_cached_priorit
             case.client.domains = ("example.test",)
             assert await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.alert.cves[0].priority == "normal"
-            assert result.defectdojo.domains == ["example.test"]
+            assert result.alert.cves[0].matches[0].alert_priority == "normal"
+            assert result.alert.cves[0].matches[0].defectdojo.matching_domains == []
             assert len(case.dd.state.requests) == 4
     asyncio.run(scenario())
 
@@ -374,7 +374,7 @@ def test_transient_refresh_failure_keeps_previous_high_priority_explicitly_stale
             assert not await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
             match = result.alert.cves[0].matches[0]
-            assert match.priority == "high" and match.priority_check == "error" and match.priority_stale
+            assert match.alert_priority == "high" and match.defectdojo.check_status == "error" and match.defectdojo.using_previous_result
             assert result.defectdojo.next_retry_at
     asyncio.run(scenario())
 
@@ -395,8 +395,8 @@ def test_domain_rule_change_resumes_each_project_after_interrupted_checkpoint(do
             assert await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
             by_cve = {row.cve: row for row in result.alert.cves}
-            assert by_cve["CVE-2026-40894"].priority == "normal"
-            assert by_cve["CVE-2026-1234567"].priority == "high"
+            assert by_cve["CVE-2026-40894"].matches[0].alert_priority == "normal"
+            assert by_cve["CVE-2026-1234567"].matches[0].alert_priority == "high"
     asyncio.run(scenario())
 
 
@@ -421,10 +421,10 @@ def test_external_and_endpoint_domain_are_equal_independent_signals(dojo_case, e
             assert await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
             match = result.alert.cves[0].matches[0]
-            assert match.priority == result.alert.cves[0].priority == expected
-            assert match.priority_reasons == reasons and match.deployed_regions == ["RU", "BY", "KZ"]
+            assert match.alert_priority == expected
+            assert match.alert_priority_reasons == reasons and match.deployed_regions == ["RU", "BY", "KZ"]
             assert match.external is (True if external == "TRUE" else False if external == "FALSE" else None)
-            context = result.defectdojo.projects[0]
+            context = result.alert.cves[0].matches[0].defectdojo
             assert context.metadata_status == context.endpoints_status == "checked"
             assert all(method == "GET" for method, _, _ in case.dd.state.requests)
     asyncio.run(scenario())
@@ -440,8 +440,8 @@ def test_external_positive_survives_endpoint_read_failure_with_retry(dojo_case):
             key = await case.enqueue(["CVE-2026-40894"])
             assert not await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.alert.cves[0].priority == "high" and result.alert.cves[0].matches[0].priority_reasons == ["external"]
-            context = result.defectdojo.projects[0]
+            assert result.alert.cves[0].matches[0].alert_priority == "high" and result.alert.cves[0].matches[0].alert_priority_reasons == ["external"]
+            context = result.alert.cves[0].matches[0].defectdojo
             assert context.metadata_status == "checked" and context.endpoints_status == "error"
             assert result.defectdojo.next_retry_at and await case.redis.zscore(case.queue, key) is not None
     asyncio.run(scenario())
@@ -454,9 +454,9 @@ def test_domain_positive_survives_invalid_external_metadata_with_retry(dojo_case
             key = await case.enqueue(["CVE-2026-40894"])
             assert not await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.alert.cves[0].priority == "high" and result.alert.cves[0].matches[0].priority_reasons == ["endpoint_domain"]
-            context = result.defectdojo.projects[0]
-            assert context.external is None and context.metadata_status == "error" and context.endpoints_status == "checked"
+            assert result.alert.cves[0].matches[0].alert_priority == "high" and result.alert.cves[0].matches[0].alert_priority_reasons == ["endpoint_domain"]
+            context = result.alert.cves[0].matches[0].defectdojo
+            assert result.alert.cves[0].matches[0].external is None and context.metadata_status == "error" and context.endpoints_status == "checked"
             assert result.defectdojo.next_retry_at
     asyncio.run(scenario())
 
@@ -469,8 +469,8 @@ def test_invalid_metadata_and_no_domain_leave_the_ordinary_alert_available(dojo_
             key = await case.enqueue(["CVE-2026-40894"])
             assert not await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.status == "ready" and result.alert.cves[0].matches and result.alert.cves[0].priority == "normal"
-            assert result.defectdojo.projects[0].metadata_status == "error" and result.defectdojo.next_retry_at
+            assert result.status == "ready" and result.alert.cves[0].matches and result.alert.cves[0].matches[0].alert_priority == "normal"
+            assert result.alert.cves[0].matches[0].defectdojo.metadata_status == "error" and result.defectdojo.next_retry_at
     asyncio.run(scenario())
 
 
@@ -486,5 +486,5 @@ def test_previous_domain_only_cache_is_refreshed_for_the_new_priority_rule(dojo_
             case.dd.state.endpoints = {}
             assert await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.alert.cves[0].matches[0].priority_reasons == ["external"]
+            assert result.alert.cves[0].matches[0].alert_priority_reasons == ["external"]
     asyncio.run(scenario())

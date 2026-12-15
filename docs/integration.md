@@ -178,16 +178,20 @@ GET /cves/{request_id}
 и `alert`. `request_id`, `policy_status` и `revision` находятся на верхнем уровне
 ответа и больше не повторяются внутри `alert`. В `alert` остаются `policy_id` и список `cves`.
 
-Каждый элемент `alert.cves` относится к одной CVE: `cve`, `priority`, `lookup_status`, `issues`,
+Каждый элемент `alert.cves` относится к одной CVE: `cve`, `severity`, `severity_source`, `lookup_status`, `issues`,
 `sources` и `matches`. Пустой `matches` означает, что связанных проектов пока не найдено;
 причину нужно смотреть в `lookup_status`, `sources` и `issues`.
 
 В каждом совпадении:
 
-- `priority`, `priority_reasons`, `external`, `deployed_regions`, `priority_check`,
-  `priority_endpoints`, `priority_stale` — приоритет, причины и результат двух равноправных
-  проверок: EXTERNAL=TRUE ИЛИ подходящий домен конечной точки ДД. Обычный алерт сохраняется даже при ошибке ДД.
-  [Описание состояний и правил](defectdojo.md).
+- `alert_priority`, `alert_priority_reasons`, `external`, `deployed_regions` — приоритет
+  алерта в конкретном проекте: EXTERNAL=TRUE ИЛИ подходящий домен ДД.
+  Критичность CVE отдельно находится в `alert.cves[].severity` и не повышается этим правилом.
+- `defectdojo` — ссылка на Product и его ID, `check_status`, `using_previous_result`,
+  состояния двух проверок, ошибки, число конечных точек и `matching_domains`.
+  Совпавшие точки сгруппированы по hostname с количеством записей и ссылкой на их API;
+  длинные списки путей не дублируются. Обычный алерт сохраняется даже при ошибке ДД.
+  [Состояния, ссылки и правила](defectdojo.md).
 
 - `project` — ID и название проекта CodeScoring, ID и название его версии.
   Название проекта часто совпадает с путём репозитория; отдельный URL репозитория

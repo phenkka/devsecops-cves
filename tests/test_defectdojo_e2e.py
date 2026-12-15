@@ -127,7 +127,7 @@ def test_real_http_endpoint_enrichment_preserves_alerts_and_never_writes_to_dd(d
         request_id = submit(cves)
         failed = wait(request_id, "partial")
         assert len(failed["alert"]["cves"]) == 4
-        assert all(row["priority"] == "normal" for row in failed["alert"]["cves"])
+        assert all(match["alert_priority"] == "normal" for row in failed["alert"]["cves"] for match in row["matches"])
         assert failed["defectdojo"]["next_retry_at"]
         assert stack.compose("exec", "-T", "redis", "redis-cli", "ZSCORE", "cve:defectdojo:pending", "cve:request:" + request_id)
         policy = get(stack.cs, "/api/policies/1/", "test-token")
@@ -140,24 +140,28 @@ def test_real_http_endpoint_enrichment_preserves_alerts_and_never_writes_to_dd(d
         result = wait(request_id, "checked")
         assert result["revision"] == failed["revision"] and len(result["alert"]["cves"]) == 4
         by_cve = {row["cve"]: row for row in result["alert"]["cves"]}
-        assert by_cve["CVE-2026-40894"]["priority"] == "high"
-        assert by_cve["CVE-2026-1234567"]["priority"] == "normal"
-        assert by_cve["CVE-2099-9999999"]["priority"] == "normal"
-        assert by_cve["CVE-2026-7654321"]["priority"] == "high"
+        assert by_cve["CVE-2026-40894"]["matches"][0]["alert_priority"] == "high"
+        assert by_cve["CVE-2026-1234567"]["matches"][0]["alert_priority"] == "normal"
+        assert by_cve["CVE-2099-9999999"]["severity"] is None and by_cve["CVE-2099-9999999"]["matches"] == []
+        assert by_cve["CVE-2026-7654321"]["matches"][0]["alert_priority"] == "high"
         external = by_cve["CVE-2026-7654321"]["matches"][0]
-        assert external["external"] is True and external["priority_reasons"] == ["external"]
-        assert external["priority_endpoints"] == [] and external["deployed_regions"] == ["AE", "SA", "QA"]
+        assert external["external"] is True and external["alert_priority_reasons"] == ["external"]
+        assert external["defectdojo"]["matching_domains"] == [] and external["deployed_regions"] == ["AE", "SA", "QA"]
         orders = by_cve["CVE-2026-40894"]["matches"][0]
         reports = by_cve["CVE-2026-1234567"]["matches"][0]
-        assert orders["priority_check"] == reports["priority_check"] == "checked"
-        assert orders["external"] is False and orders["priority_reasons"] == ["endpoint_domain"]
+        assert orders["defectdojo"]["check_status"] == reports["defectdojo"]["check_status"] == "checked"
+        assert orders["external"] is False and orders["alert_priority_reasons"] == ["endpoint_domain"]
         assert orders["deployed_regions"] == ["RU", "BY", "KZ", "AE", "SA", "QA"]
-        assert reports["external"] is False and reports["priority_reasons"] == []
-        assert {row["host"] for row in orders["priority_endpoints"]} == {"api.goldapple.ru", "plaid-orders.goldapple.kz"}
-        assert reports["priority_endpoints"] == [] and reports["component"]["name"] == "requests"
-        assert {row["project_id"]: row["product_id"] for row in result["defectdojo"]["projects"]} == {1: 100, 2: 200, 3: 300}
+        assert reports["external"] is False and reports["alert_priority_reasons"] == []
+        assert {row["host"] for row in orders["defectdojo"]["matching_domains"]} == {"api.goldapple.ru", "plaid-orders.goldapple.kz"}
+        assert reports["defectdojo"]["matching_domains"] == [] and reports["component"]["name"] == "requests"
+        assert {match["project"]["pk"]: match["defectdojo"]["product_id"] for row in result["alert"]["cves"] for match in row["matches"]} == {1: 100, 2: 200, 3: 300}
+        assert orders["defectdojo"]["product_url"] == "http://mock-defectdojo:8083/product/100"
+        assert by_cve["CVE-2026-40894"]["severity"] == "medium"
+        assert by_cve["CVE-2026-40894"]["severity_source"] == "codescoring"
+        assert "projects" not in result["defectdojo"]
         repeated = wait(submit(cves), "checked")
-        assert [row["priority"] for row in repeated["alert"]["cves"]] == [row["priority"] for row in result["alert"]["cves"]]
+        assert [match["alert_priority"] for row in repeated["alert"]["cves"] for match in row["matches"]] == [match["alert_priority"] for row in result["alert"]["cves"] for match in row["matches"]]
         assert get(stack.dd, "/api/v2/endpoints/", "dojo-test-token") == before_endpoints
         assert get(stack.dd, "/api/v2/products/", "dojo-test-token") == before_products
         assert stack.compose("exec", "-T", "redis", "redis-cli", "ZCARD", "cve:defectdojo:pending") == "0"

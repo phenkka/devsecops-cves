@@ -8,6 +8,9 @@ from packageurl import PackageURL
 from service.codescoring import CodeScoringClient, CodeScoringError
 from service.funcs.utils.cve_records import CveRecordClient, CveRecordError
 from service.funcs.utils.advisories import AdvisoryClients
+from service.funcs.utils.severity import (
+    advisory_severity, cna_severity, codescoring_severity, highest_severity,
+)
 from service.funcs.utils.advisory_matching import advisory_coordinates, github_affected, osv_affected
 from service.funcs.utils.purl_matching import (
     UnsupportedPackage, affected_status, package_coordinates, same_package, versioned_purl,
@@ -142,7 +145,8 @@ async def discover_from_cna(client: CodeScoringClient, records: CveRecordClient,
         if match:
             aliases.append(match[1])
     return {"status": status, "matches": matches,
-            "issues": list(dict.fromkeys(issues)), "advisory_ids": list(dict.fromkeys(aliases))}
+            "issues": list(dict.fromkeys(issues)), "advisory_ids": list(dict.fromkeys(aliases)),
+            "severity": cna_severity(record)}
 
 
 def merge_findings(findings: list[dict]) -> list[dict]:
@@ -166,13 +170,14 @@ def merge_findings(findings: list[dict]) -> list[dict]:
 
 
 async def match_advisory_packages(client: CodeScoringClient, rows: list[dict], source: str) -> dict:
-    matches, issues, advisory_ids = [], [], []
+    matches, issues, advisory_ids, severities = [], [], [], []
     for record in rows:
         identifier = record["ghsa_id"] if source == "github" else record["id"]
         advisory_ids.append(identifier)
         if record.get("withdrawn_at" if source == "github" else "withdrawn"):
             issues.append(f"Withdrawn advisory: {identifier}")
             continue
+        severities.append(advisory_severity(record, source))
         affected_rows = record["vulnerabilities"] if source == "github" else record["affected"]
         for affected in affected_rows:
             if not isinstance(affected, dict):
@@ -205,7 +210,8 @@ async def match_advisory_packages(client: CodeScoringClient, rows: list[dict], s
                     matches.append(finding)
     status = "partial" if issues and matches else "unresolved" if issues else "found" if matches else "not_found"
     return {"status": status, "matches": merge_findings(matches),
-            "issues": list(dict.fromkeys(issues)), "advisory_ids": list(dict.fromkeys(advisory_ids))}
+            "issues": list(dict.fromkeys(issues)), "advisory_ids": list(dict.fromkeys(advisory_ids)),
+            "severity": highest_severity(severities)}
 
 
 def summarize_lookup(result: dict) -> str:
@@ -231,7 +237,8 @@ async def discover_cve(
             old = previous.get(name, {})
             source = {"status": "error", "matches": deepcopy(old.get("matches", [])),
                       "issues": [f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__],
-                      "stale": bool(old.get("matches")),
+                      "stale": bool(old.get("matches")) or old.get("severity") is not None,
+                      "severity": old.get("severity"),
                       "advisory_ids": old.get("advisory_ids", [])}
             last_success = old.get("last_success_at")
             if not last_success and old.get("status") != "error":
@@ -272,7 +279,8 @@ async def discover_cve(
                 finding["dependency"] = {**dependency, "purl": package["purl"],
                                          "language": package.get("language", dependency.get("language"))}
         return {"status": "partial" if issues else "found" if matches else "not_found",
-                "matches": matches, "issues": issues}
+                "matches": matches, "issues": issues,
+                "severity": highest_severity(codescoring_severity(row.get("vulnerability")) for row in rows)}
     async def github():
         rows = await advisories.github_advisories(cve)
         return await match_advisory_packages(client, rows, "github")

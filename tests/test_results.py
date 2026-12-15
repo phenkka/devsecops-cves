@@ -47,7 +47,7 @@ def test_returns_ready_alert_on_repeated_reads(client, redis_client, record):
     assert first.json() == second.json()
     assert first.json()["alert"] == {
         "policy_id": 3,
-        "cves": [{"priority": "normal", "cve": "CVE-2026-40894", "lookup_status": "unconfirmed",
+        "cves": [{"cve": "CVE-2026-40894", "severity": None, "severity_source": None, "lookup_status": "unconfirmed",
                   "issues": ["Unknown coordinates"], "sources": {}, "matches": []}],
     }
     assert datetime.fromisoformat(first.json()["completed_at"]).minute == 1
@@ -232,7 +232,7 @@ def test_result_reports_skipped_dd_project_and_no_next_retry(client, record):
     assert response.status_code == 200
     result = response.json()["defectdojo"]
     assert result["status"] == "partial" and result["next_retry_at"] is None
-    assert result["projects"][0]["status"] == "skipped" and result["projects"][0]["error"] == reason
+    assert result["skipped_project_count"] == 1 and "projects" not in result
 
 
 def test_old_card_delivery_data_is_not_exposed_as_endpoint_enrichment(client, record):

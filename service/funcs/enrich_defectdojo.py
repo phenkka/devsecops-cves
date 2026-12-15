@@ -129,7 +129,8 @@ async def enrich_request(redis: Redis, client: DefectDojoClient, key: str, retry
                     results[identity] = row
                     completed += 1
                     await store.update({"defectdojo_endpoints": json.dumps({
-                        "status": "pending", "revision": alert.revision, "domains": list(client.domains),
+                        "status": "pending", "base_url": str(client.http.base_url).rstrip("/"),
+                        "revision": alert.revision, "domains": list(client.domains),
                         "projects": list(results.values()), "skipped_projects": skipped,
                         "updated_at": datetime.now(timezone.utc).isoformat(),
                     }, ensure_ascii=False)})
@@ -140,6 +141,7 @@ async def enrich_request(redis: Redis, client: DefectDojoClient, key: str, retry
                 now = datetime.now(timezone.utc)
                 retry_at = now + timedelta(seconds=retry_interval) if retryable or unfinished else None
                 result = {"status": "partial" if failed else "pending" if unfinished else "checked",
+                          "base_url": str(client.http.base_url).rstrip("/"),
                           "revision": alert.revision, "domains": list(client.domains), "projects": rows,
                           "skipped_projects": skipped, "updated_at": now.isoformat(),
                           "next_retry_at": retry_at.isoformat() if retry_at else None}

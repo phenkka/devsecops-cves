@@ -41,9 +41,13 @@ class SourceResult(BaseModel):
     last_success_at: datetime | None = None
     stale: bool = False
 
+Severity = Literal["info", "low", "medium", "high", "critical"]
+
 class AlertCve(BaseModel):
     model_config = ConfigDict(extra="forbid")
     cve: CveId
+    severity: Severity | None = None
+    severity_source: str | None = None
     codescoring_status: SourceState
     cve_cna_status: SourceState
     issues: list[str]
@@ -95,6 +99,7 @@ class DefectDojoProject(BaseModel):
 
 
 class DefectDojoEnrichment(BaseModel):
+    base_url: str | None = None
     status: Literal["pending", "partial", "checked"]
     revision: int
     domains: list[str] = Field(default_factory=list)
@@ -153,29 +158,64 @@ class ApplicabilityCondition(BaseModel):
     source: str
     conditions: dict
 
+class EndpointDomain(BaseModel):
+    host: str
+    matched_domain: str
+    endpoint_count: int
+    endpoints_url: str | None
+
+
+class ProjectDefectDojoResult(BaseModel):
+    product_id: int | None = None
+    product_url: str | None = None
+    check_status: PriorityCheck = "disabled"
+    checked_at: datetime | None = None
+    using_previous_result: bool = False
+    metadata_status: Literal["pending", "checked", "error"] = "pending"
+    endpoints_status: Literal["pending", "checked", "error"] = "pending"
+    metadata_using_previous_result: bool = False
+    endpoints_using_previous_result: bool = False
+    total_endpoint_count: int | None = None
+    matching_endpoint_count: int = 0
+    matching_domains: list[EndpointDomain] = Field(default_factory=list)
+    error: str | None = None
+
+
 class AlertMatch(BaseModel):
-    priority: AlertPriority = "normal"
-    priority_reasons: list[PriorityReason] = Field(default_factory=list)
-    external: bool | None = Field(default=None, strict=True)
-    deployed_regions: list[str] = Field(default_factory=list)
-    priority_check: PriorityCheck = "disabled"
-    priority_endpoints: list[DefectDojoEndpoint] = Field(default_factory=list)
-    priority_stale: bool = False
     project: AlertProject
     component: AlertComponent
+    alert_priority: AlertPriority = "normal"
+    alert_priority_reasons: list[PriorityReason] = Field(default_factory=list)
+    external: bool | None = Field(default=None, strict=True)
+    deployed_regions: list[str] = Field(default_factory=list)
+    defectdojo: ProjectDefectDojoResult = Field(default_factory=ProjectDefectDojoResult)
     locations: list[AlertLocation]
     fixed_versions: list[str]
     reachable: bool | None
     sources: list[str]
     applicability_conditions: list[ApplicabilityCondition]
 
+
 class CveAlertResult(BaseModel):
-    priority: AlertPriority = "normal"
     cve: CveId
+    severity: Severity | None = None
+    severity_source: str | None = None
     lookup_status: LookupStatus
     issues: list[str]
     sources: dict[str, SourceResult]
     matches: list[AlertMatch]
+
+
+class DefectDojoSummary(BaseModel):
+    status: Literal["pending", "partial", "checked"]
+    project_count: int
+    pending_project_count: int
+    checked_project_count: int
+    error_project_count: int
+    skipped_project_count: int
+    updated_at: datetime | None
+    next_retry_at: datetime | None
+
 
 class AlertResult(BaseModel):
     policy_id: int
@@ -183,3 +223,4 @@ class AlertResult(BaseModel):
 
 class CveRequestResult(RequestResult):
     alert: AlertResult | None = None
+    defectdojo: DefectDojoSummary | None = None
