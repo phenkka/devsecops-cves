@@ -46,14 +46,13 @@ async def hold_lease(redis: Redis, name: str, ttl: float = 180):
 
     renewal = asyncio.create_task(renew())
     try:
-        try:
-            yield lease
-        except asyncio.CancelledError:
-            if lease.lost:
-                owner.uncancel()
-                if not owner.cancelling():
-                    raise LeaseLost("Redis lease renewal failed") from None
-            raise
+        yield lease
+    except asyncio.CancelledError:
+        if lease.lost:
+            owner.uncancel()
+            if not owner.cancelling():
+                raise LeaseLost("Redis lease renewal failed") from None
+        raise
     finally:
         renewal.cancel()
         with suppress(asyncio.CancelledError):

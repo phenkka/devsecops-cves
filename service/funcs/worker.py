@@ -8,7 +8,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from service.funcs.add_cves import add_cves
 from service.defectdojo import create_defectdojo_client
-from service.funcs.send_defectdojo import deliver_request
+from service.funcs.enrich_defectdojo import enrich_request
 from service.codescoring import CodeScoringClient, CodeScoringError, create_codescoring_client
 from service.redis_client import create_redis_client
 from service.schemas import AlertData, CveList, RequestStatus
@@ -142,13 +142,15 @@ async def process_claimed_request(
     needs_recheck = any(discovery[cve].get("needs_recheck", summarize_lookup(discovery[cve]) != "confirmed")
                         for cve in cves)
     next_check = now + timedelta(seconds=recheck_interval) if needs_recheck else None
-    delivery_fields = {}
+    enrichment_fields = {}
     defectdojo_at = None
     if defectdojo_enabled:
-        delivery = json.loads(fields.get("defectdojo") or "{}")
-        if delivery.get("revision") != revision:
-            delivery.update(status="pending", revision=revision, next_retry_at=None)
-            delivery_fields["defectdojo"] = json.dumps(delivery, ensure_ascii=False)
+        enrichment = json.loads(fields.get("defectdojo_endpoints") or "{}")
+        if enrichment.get("revision") != revision:
+            enrichment.update(status="pending", revision=revision, next_retry_at=None)
+            for project in enrichment.get("projects", []):
+                project["stale"] = True
+            enrichment_fields["defectdojo_endpoints"] = json.dumps(enrichment, ensure_ascii=False)
             defectdojo_at = now
     await store.complete({
         "status": RequestStatus.READY,
@@ -162,7 +164,7 @@ async def process_claimed_request(
         "revision": str(revision),
         "next_check_at": next_check.isoformat() if next_check else "",
         "recheck_requested": "0",
-        **delivery_fields,
+        **enrichment_fields,
     }, next_check, defectdojo_at)
     logger.info("Request %s ready; alert data retained", key)
     return True
@@ -208,7 +210,7 @@ async def run_worker() -> None:
                         due = await redis.zrangebyscore(DEFECTDOJO_PENDING_KEY, "-inf", datetime.now(timezone.utc).timestamp(), start=0, num=1)
                         for key in due:
                             try:
-                                await deliver_request(redis, defectdojo, key, str(codescoring.http.base_url).rstrip("/"), dojo_retry)
+                                await enrich_request(redis, defectdojo, key, dojo_retry)
                             except (RedisError, ValueError, KeyError, TypeError) as exc:
                                 logger.warning("DefectDojo request %s retained: %s", key, type(exc).__name__)
                 except RedisError as exc:

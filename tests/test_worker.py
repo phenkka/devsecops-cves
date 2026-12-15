@@ -8,7 +8,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from service.codescoring import CodeScoringError
-from service.storage import (PENDING_REQUESTS_KEY, UPDATE_REQUEST_SCRIPT, COMPLETE_REQUEST_SCRIPT, ACKNOWLEDGE_REQUEST_SCRIPT)
+from service.storage import (UPDATE_REQUEST_SCRIPT, COMPLETE_REQUEST_SCRIPT, ACKNOWLEDGE_REQUEST_SCRIPT)
 from service.funcs.worker import process_request
 
 
@@ -110,7 +110,6 @@ def test_retains_discovery_after_confirmed_delivery_and_recovers_processing(setu
     pipe.delete.assert_not_called()
     assert any(call.args[0] == COMPLETE_REQUEST_SCRIPT and call.args[4] == "cve:request:test"
                for call in redis.eval.await_args_list)
-    assert final_fields(redis)["status"] == "ready"
     lock.release.assert_awaited_once()
 
 

@@ -5,7 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 from dev.mock_codescoring import create_mock_app
-from service.codescoring import CodeScoringClient, CodeScoringError
+from service.codescoring import CodeScoringClient
 from service.funcs.utils.advisories import AdvisoryClients
 from service.funcs.utils.cve_records import CveRecordClient, CveRecordError
 from service.funcs.find_components import discover_cve

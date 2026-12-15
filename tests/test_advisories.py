@@ -1,5 +1,4 @@
 import asyncio
-from copy import deepcopy
 import httpx
 import pytest
 from service.funcs.utils.advisories import AdvisoryClients, AdvisoryError, create_advisory_clients

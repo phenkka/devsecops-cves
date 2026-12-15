@@ -3,273 +3,9 @@
     "file": "DefectDojo API v2.json",
     "version": "3.4.202",
     "sha256": "6c6098134e8b0d02742c7829620ef4cc24d227b870b5c0924dfec66e07b087b6",
-    "scope": "Excerpt: operations and request fields used by CVE Service; not the complete DefectDojo API."
+    "scope": "Read-only operations used by CVE Service. Product fields are an ID/name/product_meta subset; endpoint schema is copied from the supplied v2 OpenAPI."
   },
   "paths": {
-    "/api/v2/findings/": {
-      "get": {
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "200": {}
-        },
-        "parameters": [
-          {
-            "in": "query",
-            "name": "id",
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "integer"
-              }
-            },
-            "description": "Несколько значений могут быть разделены запятыми.",
-            "explode": false,
-            "style": "form"
-          },
-          {
-            "name": "limit",
-            "required": false,
-            "in": "query",
-            "description": "Number of results to return per page.",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "offset",
-            "required": false,
-            "in": "query",
-            "description": "The initial index from which to return the results.",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "test",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "unique_id_from_tool",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      },
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FindingCreateRequest"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/FindingCreateRequest"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/FindingCreateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "201": {}
-        },
-        "parameters": []
-      }
-    },
-    "/api/v2/findings/{id}/": {
-      "get": {
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "200": {}
-        },
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "schema": {
-              "type": "integer"
-            },
-            "description": "A unique integer value identifying this finding.",
-            "required": true
-          }
-        ]
-      },
-      "patch": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PatchedFindingRequest"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/PatchedFindingRequest"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/PatchedFindingRequest"
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "200": {}
-        },
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "schema": {
-              "type": "integer"
-            },
-            "description": "A unique integer value identifying this finding.",
-            "required": true
-          }
-        ]
-      }
-    },
-    "/api/v2/tests/{id}/": {
-      "get": {
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "200": {}
-        },
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "schema": {
-              "type": "integer"
-            },
-            "description": "A unique integer value identifying this test.",
-            "required": true
-          }
-        ]
-      }
-    },
-    "/api/v2/engagements/{id}/": {
-      "get": {
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "200": {}
-        },
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "schema": {
-              "type": "integer"
-            },
-            "description": "A unique integer value identifying this engagement.",
-            "required": true
-          }
-        ]
-      }
-    },
-    "/api/v2/products/{id}/": {
-      "get": {
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "200": {}
-        },
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "schema": {
-              "type": "integer"
-            },
-            "description": "A unique integer value identifying this product.",
-            "required": true
-          }
-        ]
-      }
-    },
     "/api/v2/products/": {
       "get": {
         "security": [
@@ -283,9 +19,6 @@
             "tokenAuth": []
           }
         ],
-        "responses": {
-          "200": {}
-        },
         "parameters": [
           {
             "name": "limit",
@@ -294,13 +27,6 @@
             "description": "Number of results to return per page.",
             "schema": {
               "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "name",
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -319,10 +45,22 @@
               "type": "integer"
             }
           }
-        ]
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedProductList"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
       }
     },
-    "/api/v2/engagements/": {
+    "/api/v2/endpoints/": {
       "get": {
         "security": [
           {
@@ -335,9 +73,6 @@
             "tokenAuth": []
           }
         ],
-        "responses": {
-          "200": {}
-        },
         "parameters": [
           {
             "name": "limit",
@@ -346,13 +81,6 @@
             "description": "Number of results to return per page.",
             "schema": {
               "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "name",
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -371,454 +99,224 @@
               "type": "integer"
             }
           }
-        ]
-      }
-    },
-    "/api/v2/tests/": {
-      "get": {
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
         ],
         "responses": {
-          "200": {}
-        },
-        "parameters": [
-          {
-            "in": "query",
-            "name": "engagement",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "limit",
-            "required": false,
-            "in": "query",
-            "description": "Number of results to return per page.",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "offset",
-            "required": false,
-            "in": "query",
-            "description": "The initial index from which to return the results.",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "title",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      },
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TestCreateRequest"
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedV3EndpointCompatibleList"
+                }
               }
             },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/TestCreateRequest"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/TestCreateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
+            "description": ""
           }
-        ],
-        "responses": {
-          "201": {}
-        },
-        "parameters": []
-      }
-    },
-    "/api/v2/test_types/": {
-      "get": {
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "200": {}
-        },
-        "parameters": [
-          {
-            "name": "limit",
-            "required": false,
-            "in": "query",
-            "description": "Number of results to return per page.",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "name",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "offset",
-            "required": false,
-            "in": "query",
-            "description": "The initial index from which to return the results.",
-            "schema": {
-              "type": "integer"
-            }
-          }
-        ]
-      },
-      "post": {
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TestTypeCreateRequest"
-              }
-            },
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/TestTypeCreateRequest"
-              }
-            },
-            "multipart/form-data": {
-              "schema": {
-                "$ref": "#/components/schemas/TestTypeCreateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "security": [
-          {
-            "cookieAuth": []
-          },
-          {
-            "basicAuth": []
-          },
-          {
-            "tokenAuth": []
-          }
-        ],
-        "responses": {
-          "201": {}
-        },
-        "parameters": []
+        }
       }
     }
   },
   "components": {
     "schemas": {
-      "FindingCreateRequest": {
+      "V3EndpointCompatible": {
         "type": "object",
+        "description": "Serializes a LocationProductReference model to something that looks like an Endpoint.",
         "properties": {
-          "test": {
+          "id": {
+            "type": "integer",
+            "readOnly": true
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "userinfo": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
             "type": "integer"
           },
-          "found_by": {
+          "path": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "fragment": {
+            "type": "string"
+          },
+          "tags": {
             "type": "array",
             "items": {
-              "type": "integer"
-            }
+              "type": "string"
+            },
+            "readOnly": true
           },
-          "vulnerability_ids": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/VulnerabilityIdRequest"
-            }
+          "location_id": {
+            "type": "integer"
           },
-          "title": {
+          "active_finding_count": {
+            "type": "integer",
+            "readOnly": true
+          },
+          "created": {
             "type": "string",
-            "minLength": 1,
-            "description": "A short description of the flaw.",
-            "maxLength": 511
-          },
-          "severity": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The severity level of this flaw (Critical, High, Medium, Low, Info).",
-            "maxLength": 200
-          },
-          "description": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Longer more descriptive information about the flaw."
-          },
-          "mitigation": {
-            "type": "string",
+            "format": "date-time",
+            "readOnly": true,
             "nullable": true,
-            "description": "Text describing how to best fix the flaw."
+            "title": "Создан",
+            "description": "Время первоначального создания объекта и его сохранения в базе данных"
           },
-          "references": {
+          "updated": {
             "type": "string",
+            "format": "date-time",
+            "readOnly": true,
             "nullable": true,
-            "description": "The external documentation available for this flaw."
+            "title": "Обновлено",
+            "description": "Время последнего сохранения объекта в базе данных"
           },
-          "active": {
-            "type": "boolean",
-            "description": "Denotes if this flaw is active or not."
-          },
-          "verified": {
-            "type": "boolean",
-            "description": "Denotes if this flaw has been manually verified by the tester."
-          },
-          "false_p": {
-            "type": "boolean",
-            "title": "False Positive",
-            "description": "Denotes if this flaw has been deemed a false positive by the tester."
-          },
-          "risk_accepted": {
-            "type": "boolean",
-            "description": "Denotes if this finding has been marked as an accepted risk."
-          },
-          "numerical_severity": {
+          "relationship": {
+            "enum": [
+              "owned_by",
+              "used_by",
+              ""
+            ],
             "type": "string",
-            "minLength": 1,
-            "description": "The numerical representation of the severity (S0, S1, S2, S3, S4).",
-            "maxLength": 4
+            "x-spec-enum-id": "fbe62361b4a4f726",
+            "description": "Связь между двумя локациями\n\n* `owned_by` - принадлежит\n* `used_by` - используется"
           },
-          "file_path": {
-            "type": "string",
-            "nullable": true,
-            "description": "Identified file(s) containing the flaw.",
-            "maxLength": 4000
+          "relationship_data": {
+            "description": "Любые дополнительные данные об этой связи"
           },
-          "component_name": {
+          "status": {
+            "enum": [
+              "Active",
+              "Mitigated"
+            ],
             "type": "string",
-            "nullable": true,
-            "description": "Name of the affected component (library name, part of a system, ...).",
-            "maxLength": 500
+            "x-spec-enum-id": "d35b284e4afbb66c",
+            "title": "Статус",
+            "description": "Статус заданной локации\n\n* `Active` - Активный\n* `Mitigated` - Устранён"
           },
-          "component_version": {
-            "type": "string",
-            "nullable": true,
-            "description": "Version of the affected component.",
-            "maxLength": 100
-          },
-          "unique_id_from_tool": {
-            "type": "string",
-            "nullable": true,
-            "description": "Vulnerability technical id from the source tool. Allows to track unique vulnerabilities over time across subsequent scans.",
-            "maxLength": 500
-          },
-          "vuln_id_from_tool": {
-            "type": "string",
-            "nullable": true,
-            "title": "Vulnerability ID from tool",
-            "description": "Non-unique technical id from the source tool associated with the vulnerability type.",
-            "maxLength": 500
+          "product": {
+            "type": "integer"
           }
         },
         "required": [
-          "active",
-          "description",
-          "found_by",
-          "numerical_severity",
-          "severity",
-          "test",
-          "title",
-          "verified"
+          "active_finding_count",
+          "created",
+          "fragment",
+          "host",
+          "id",
+          "location_id",
+          "path",
+          "port",
+          "product",
+          "protocol",
+          "query",
+          "tags",
+          "updated",
+          "userinfo"
         ]
       },
-      "PatchedFindingRequest": {
+      "PaginatedV3EndpointCompatibleList": {
         "type": "object",
+        "required": [
+          "count",
+          "results"
+        ],
         "properties": {
-          "found_by": {
+          "count": {
+            "type": "integer",
+            "example": 123
+          },
+          "next": {
+            "type": "string",
+            "nullable": true,
+            "format": "uri",
+            "example": "http://api.example.org/accounts/?offset=400&limit=100"
+          },
+          "previous": {
+            "type": "string",
+            "nullable": true,
+            "format": "uri",
+            "example": "http://api.example.org/accounts/?offset=200&limit=100"
+          },
+          "results": {
             "type": "array",
             "items": {
-              "type": "integer"
+              "$ref": "#/components/schemas/V3EndpointCompatible"
             }
-          },
-          "vulnerability_ids": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/VulnerabilityIdRequest"
-            }
-          },
-          "title": {
-            "type": "string",
-            "minLength": 1,
-            "description": "A short description of the flaw.",
-            "maxLength": 511
-          },
-          "severity": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The severity level of this flaw (Critical, High, Medium, Low, Info).",
-            "maxLength": 200
-          },
-          "description": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Longer more descriptive information about the flaw."
-          },
-          "mitigation": {
-            "type": "string",
-            "nullable": true,
-            "description": "Text describing how to best fix the flaw."
-          },
-          "references": {
-            "type": "string",
-            "nullable": true,
-            "description": "The external documentation available for this flaw."
-          },
-          "active": {
-            "type": "boolean",
-            "description": "Denotes if this flaw is active or not."
-          },
-          "verified": {
-            "type": "boolean",
-            "description": "Denotes if this flaw has been manually verified by the tester."
-          },
-          "false_p": {
-            "type": "boolean",
-            "title": "False Positive",
-            "description": "Denotes if this flaw has been deemed a false positive by the tester."
-          },
-          "risk_accepted": {
-            "type": "boolean",
-            "description": "Denotes if this finding has been marked as an accepted risk."
-          },
-          "numerical_severity": {
-            "type": "string",
-            "minLength": 1,
-            "description": "The numerical representation of the severity (S0, S1, S2, S3, S4).",
-            "maxLength": 4
-          },
-          "file_path": {
-            "type": "string",
-            "nullable": true,
-            "description": "Identified file(s) containing the flaw.",
-            "maxLength": 4000
-          },
-          "component_name": {
-            "type": "string",
-            "nullable": true,
-            "description": "Name of the affected component (library name, part of a system, ...).",
-            "maxLength": 500
-          },
-          "component_version": {
-            "type": "string",
-            "nullable": true,
-            "description": "Version of the affected component.",
-            "maxLength": 100
-          },
-          "unique_id_from_tool": {
-            "type": "string",
-            "nullable": true,
-            "description": "Vulnerability technical id from the source tool. Allows to track unique vulnerabilities over time across subsequent scans.",
-            "maxLength": 500
-          },
-          "vuln_id_from_tool": {
-            "type": "string",
-            "nullable": true,
-            "title": "Vulnerability ID from tool",
-            "description": "Non-unique technical id from the source tool associated with the vulnerability type.",
-            "maxLength": 500
           }
         }
       },
-      "VulnerabilityIdRequest": {
+      "Product": {
         "type": "object",
-        "properties": {
-          "vulnerability_id": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
         "required": [
-          "vulnerability_id"
-        ]
-      },
-      "TestCreateRequest": {
-        "type": "object",
+          "id",
+          "name",
+          "product_meta"
+        ],
         "properties": {
-          "engagement": {
-            "type": "integer"
+          "id": {
+            "type": "integer",
+            "readOnly": true
           },
-          "title": {
+          "name": {
             "type": "string",
-            "nullable": true,
             "maxLength": 255
           },
-          "target_start": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "target_end": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "test_type": {
-            "type": "integer"
+          "product_meta": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMeta"
+            },
+            "readOnly": true
           }
-        },
-        "required": [
-          "engagement",
-          "target_end",
-          "target_start",
-          "test_type"
-        ]
+        }
       },
-      "TestTypeCreateRequest": {
+      "PaginatedProductList": {
+        "type": "object",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "next": {
+            "type": "string",
+            "nullable": true
+          },
+          "previous": {
+            "type": "string",
+            "nullable": true
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Product"
+            }
+          }
+        }
+      },
+      "ProductMeta": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 200
+            "maxLength": 120
           },
-          "static_tool": {
-            "type": "boolean"
-          },
-          "dynamic_tool": {
-            "type": "boolean"
-          },
-          "active": {
-            "type": "boolean"
+          "value": {
+            "type": "string",
+            "maxLength": 500
           }
         },
         "required": [
-          "name"
+          "name",
+          "value"
         ]
       }
     }

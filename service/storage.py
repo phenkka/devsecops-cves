@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 from redis.asyncio import Redis
-from service.schemas import AlertData, CveList, DefectDojoDelivery, RequestResult, RequestStatus
+from service.schemas import AlertData, CveList, DefectDojoEnrichment, RequestResult, RequestStatus
 from service.funcs.utils.leases import LeaseLost, RedisLease
 
 
@@ -173,7 +173,7 @@ async def get_cve_request(client: Redis, request_id: str) -> RequestResult | Non
         last_error=fields.get("last_error") or None,
         failed_stage=fields.get("failed_stage") or None,
         alert=alert,
-        defectdojo=DefectDojoDelivery.model_validate_json(fields["defectdojo"]) if fields.get("defectdojo") else None,
+        defectdojo=DefectDojoEnrichment.model_validate_json(fields["defectdojo_endpoints"]) if fields.get("defectdojo_endpoints") else None,
         policy_status=fields.get("policy_status", "updated" if alert else "pending"),
         lookup_status=fields.get("lookup_status", "pending"),
         next_check_at=fields.get("next_check_at") or None,

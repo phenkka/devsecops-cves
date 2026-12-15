@@ -11,7 +11,7 @@ API сохраняет заявку в Redis и возвращает `200`, `mes
 1. GET выбранной политики, дополнение списка без дубликатов, PATCH и проверочный GET.
 2. Поиск компонентов и проектов готовой ручкой CodeScoring и собственным сопоставлением.
 3. Подготовка JSON алерта, сохранение результата, при необходимости — даты повторного поиска.
-4. При включённой интеграции — постановка доставки в DefectDojo и её обработка тем же worker. [Подробности](defectdojo.md).
+4. При включённой интеграции — чтение Product, его EXTERNAL/DEPLOYED_REGIONS и конечных точек DefectDojo тем же worker; повышение приоритета по EXTERNAL=TRUE ИЛИ настроенному домену. [Подробности](defectdojo.md).
 
 ```text
 pending → updating_policy → policy_updated → processing → enriched → preparing_alert → ready
@@ -178,11 +178,16 @@ GET /cves/{request_id}
 и `alert`. `request_id`, `policy_status` и `revision` находятся на верхнем уровне
 ответа и больше не повторяются внутри `alert`. В `alert` остаются `policy_id` и список `cves`.
 
-Каждый элемент `alert.cves` относится к одной CVE: `cve`, `lookup_status`, `issues`,
+Каждый элемент `alert.cves` относится к одной CVE: `cve`, `priority`, `lookup_status`, `issues`,
 `sources` и `matches`. Пустой `matches` означает, что связанных проектов пока не найдено;
 причину нужно смотреть в `lookup_status`, `sources` и `issues`.
 
 В каждом совпадении:
+
+- `priority`, `priority_reasons`, `external`, `deployed_regions`, `priority_check`,
+  `priority_endpoints`, `priority_stale` — приоритет, причины и результат двух равноправных
+  проверок: EXTERNAL=TRUE ИЛИ подходящий домен конечной точки ДД. Обычный алерт сохраняется даже при ошибке ДД.
+  [Описание состояний и правил](defectdojo.md).
 
 - `project` — ID и название проекта CodeScoring, ID и название его версии.
   Название проекта часто совпадает с путём репозитория; отдельный URL репозитория

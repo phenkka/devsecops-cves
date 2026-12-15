@@ -4,7 +4,7 @@ FastAPI-сервис для приёма списков CVE и временно�
 
 Схема взаимодействия с внешним сервисом: [CVE в политику и поиск проектов по компоненту](docs/integration.md).
 Приём CVE: `POST /cves`; чтение результата: `GET /cves/{request_id}`.
-Опциональная отправка находок в нужные проекты DefectDojo: [настройка и локальная проверка](docs/defectdojo.md).
+Опциональное чтение дополнительных полей и конечных точек DefectDojo для приоритета алертов: [настройка и локальная проверка](docs/defectdojo.md).
 
 ## Docker Compose
 
@@ -179,13 +179,13 @@ service/
     redis_client.py        # подключение, lifespan и зависимость Redis
     storage.py             # запись заявки и набора pending одной транзакцией
     codescoring.py         # общий HTTP-клиент CodeScoring
-    defectdojo.py          # клиент API v2: точный Product → main → Test
+    defectdojo.py          # клиент API v2: Product, дополнительные поля, конечные точки
     funcs/
         __init__.py
         find_components.py # два способа поиска компонентов и проектов
         add_cves.py        # дополнение списка CVE в политике
         prepare_alert.py   # подготовка данных алерта
-        send_defectdojo.py # доставка карточек в нужный Test с повторами
+        enrich_defectdojo.py # EXTERNAL/регионы/конечные точки ДД и приоритет алерта
         worker.py          # обработка CVE, статусы и повторные попытки
         utils/
             __init__.py
@@ -194,6 +194,8 @@ service/
             advisories.py    # отдельные HTTP-клиенты GitHub и OSV
             advisory_matching.py # координаты и правила версий GitHub/OSV
             leases.py        # захват, продление и освобождение блокировок
+            domains.py       # точное сопоставление домена и его поддоменов
+            product_metadata.py # разбор EXTERNAL и DEPLOYED_REGIONS
     routes/
         __init__.py
         receive.py         # POST /cves
@@ -478,10 +480,14 @@ GET настоящего сервера подтвердил представл�
 
 ## DefectDojo
 
-По умолчанию `DEFECTDOJO_ENABLED=false`. После включения тот же worker отправляет
-находки в Product с точным именем проекта CodeScoring → существующий Engagement `main` →
-Test `cves`. Test и его тип при отсутствии создаются автоматически; Product/main — нет.
-Состояние доставки доступно в `GET /cves/{request_id}` в поле `defectdojo`.
-Недоступность ДД не отменяет готовый алерт и обновление политики; отправка хранится
-отдельно в Redis и повторяется. Настройка, ограничения и команды:
+По умолчанию `DEFECTDOJO_ENABLED=false`. После включения тот же worker читает Product
+с точным именем проекта CodeScoring, его дополнительные поля и конечные точки.
+Два равноправных признака через ИЛИ повышают приоритет до `high`: `EXTERNAL=TRUE`
+либо совпадение `host` с доменом из `DEFECTDOJO_PRIORITY_DOMAINS` или его поддоменом.
+Регионы из `DEPLOYED_REGIONS` передаются как контекст, причины — в `priority_reasons`.
+Остальные алерты сохраняют `normal`. Карточки и другие объекты в ДД не создаются.
+Состояние проверки доступно в `GET /cves/{request_id}` в поле `defectdojo`, приоритет —
+в `alert.cves[].priority` и `matches[].priority`. Сам мессенджер сервис не вызывает.
+
+Настройки, обработка ошибок и полностью локальные тесты описаны в
 [docs/defectdojo.md](docs/defectdojo.md).

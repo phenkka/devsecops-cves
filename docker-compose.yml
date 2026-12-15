@@ -95,6 +95,7 @@ services:
       DEFECTDOJO_URL: ${DEFECTDOJO_URL:-}
       DEFECTDOJO_TOKEN: ${DEFECTDOJO_TOKEN:-}
       DEFECTDOJO_RETRY_INTERVAL: ${DEFECTDOJO_RETRY_INTERVAL:-60}
+      DEFECTDOJO_PRIORITY_DOMAINS: ${DEFECTDOJO_PRIORITY_DOMAINS:-goldapple.ru,goldapple.by,goldapple.kz,goldapple.ae,goldapple.sa,goldapple.qa}
     depends_on:
       redis:
         condition: service_healthy

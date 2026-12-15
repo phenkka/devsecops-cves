@@ -67,10 +67,27 @@ def format_match(finding: dict) -> AlertMatch:
 def format_request_result(result: RequestResult) -> CveRequestResult:
     alert = None
     if result.alert is not None:
-        alert = AlertResult(policy_id=result.alert.policy_id, cves=[
-            CveAlertResult(cve=row.cve, lookup_status=row.lookup_status,
-                           issues=row.issues, sources=row.sources,
-                           matches=[format_match(finding) for finding in row.matches])
-            for row in result.alert.cves
-        ])
+        enrichment = result.defectdojo
+        projects = {(row.project_id, row.project_name): row for row in enrichment.projects} if enrichment else {}
+        cves = []
+        for row in result.alert.cves:
+            matches = [format_match(finding) for finding in row.matches]
+            for match in matches:
+                project = projects.get((match.project.pk, match.project.name))
+                match.priority_check = "pending" if enrichment else "disabled"
+                if project is not None:
+                    match.priority = project.priority
+                    match.priority_reasons = project.priority_reasons
+                    match.external = project.external
+                    match.deployed_regions = project.deployed_regions
+                    match.priority_endpoints = project.priority_endpoints
+                    match.priority_check = project.status
+                    match.priority_stale = project.stale or enrichment.revision != result.revision
+                    if enrichment.revision != result.revision or (project.stale and enrichment.status == "pending"):
+                        match.priority_check = "pending"
+            cves.append(CveAlertResult(
+                cve=row.cve, lookup_status=row.lookup_status, issues=row.issues, sources=row.sources,
+                matches=matches, priority="high" if any(match.priority == "high" for match in matches) else "normal",
+            ))
+        alert = AlertResult(policy_id=result.alert.policy_id, cves=cves)
     return CveRequestResult(**result.model_dump(exclude={"alert"}), alert=alert)
