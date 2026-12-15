@@ -219,3 +219,18 @@ def test_removed_inventory_route_returns_404_without_redis_operations(client, re
     assert response.status_code == 404
     redis_client.hgetall.assert_not_called()
     redis_client.pipeline.assert_not_called()
+
+
+def test_result_reports_skipped_dd_project_and_no_next_retry(client, record):
+    reason = "No exact match in /api/v2/products/: {'name': 'example/orders-api'}"
+    record["defectdojo"] = json.dumps({
+        "status": "partial", "revision": 1, "skipped_projects": {"example/orders-api": reason},
+        "findings": [{"cve": "CVE-2026-40894", "project_id": 1, "dependency_id": 715,
+                      "status": "skipped", "error": reason}], "next_retry_at": None,
+    })
+    response = client.get(f"/cves/{REQUEST_ID}")
+    assert response.status_code == 200
+    result = response.json()["defectdojo"]
+    assert result["status"] == "partial" and result["next_retry_at"] is None
+    assert result["skipped_projects"] == {"example/orders-api": reason}
+    assert result["findings"][0]["status"] == "skipped" and result["findings"][0]["error"] == reason

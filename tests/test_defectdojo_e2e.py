@@ -132,7 +132,7 @@ def test_real_http_worker_recovers_after_dd_outage_and_restart_without_duplicate
             row = by_engagement[engagement_id]
             test_id = row["test"]
             target_test = get(stack.dd, f"/api/v2/tests/{test_id}/", "dojo-test-token")
-            assert target_test["title"] == "CVE Service" and target_test["test_type_name"] == "CVE Service"
+            assert target_test["title"] == "cves" and target_test["test_type_name"] == "cves"
             assert target_test["target_start"] == target_test["target_end"]
             assert row["component_name"] == name and row["verified"] is False
             assert row["file_path"] == "/app/bom.json" and "pkg:" in row["description"]

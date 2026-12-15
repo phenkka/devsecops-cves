@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from dev.mock_defectdojo import create_mock_app
-from service.defectdojo import DefectDojoClient, DefectDojoError, ProjectTarget, create_defectdojo_client
+from service.defectdojo import DefectDojoClient, DefectDojoError, DefectDojoProductError, ProjectTarget, create_defectdojo_client
 from service.funcs.prepare_alert import prepare_alert
 from service.funcs.send_defectdojo import finding_body, finding_groups
 
@@ -305,7 +305,7 @@ def test_missing_test_and_test_type_are_created_once_under_main_with_documented_
         assert ensure_owned.await_count == 2
         assert [path for path, _ in app.state.context_writes] == ["/api/v2/test_types/", "/api/v2/tests/"]
         created = app.state.tests[target.test_id]
-        assert created["engagement"] == 1000 and created["test_type_name"] == "CVE Service"
+        assert created["engagement"] == 1000 and created["test_type_name"] == "cves"
         assert created["target_start"] == created["target_end"]
         assert app.state.engagements[1001]["name"] == "dev"
     asyncio.run(scenario())
@@ -339,3 +339,34 @@ def test_exact_product_match_works_across_pages_even_when_server_ignores_filters
             assert row["id"] == 100
     asyncio.run(scenario())
     assert len(seen) == 2
+
+
+@pytest.mark.parametrize("problem", ["missing", "duplicate"])
+def test_only_completed_missing_or_duplicate_product_lookup_is_non_retryable(problem):
+    async def scenario():
+        app = create_mock_app()
+        if problem == "missing":
+            del app.state.products[100]
+        else:
+            app.state.products[300] = {**app.state.products[100], "id": 300}
+        async with httpx.AsyncClient(base_url="http://dojo.test", transport=httpx.ASGITransport(app=app),
+                                     headers={"Authorization": "Token dojo-test-token"}) as http:
+            with pytest.raises(DefectDojoProductError) as error:
+                await DefectDojoClient(http).resolve_target("example/orders-api", AsyncMock())
+            assert "example/orders-api" in str(error.value)
+        assert app.state.context_writes == [] and app.state.writes == []
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("response", [httpx.Response(503),
+    httpx.Response(200, json={"count": 1, "results": [], "next": None}),
+    httpx.Response(200, text="<html>login</html>"),
+    httpx.Response(200, json={"count": 1, "results": [{"id": True, "name": "example/orders-api"}], "next": None}),
+])
+def test_product_http_and_payload_errors_are_not_permanent_project_exclusions(response):
+    async def scenario():
+        async with httpx.AsyncClient(base_url="http://dojo.test", transport=httpx.MockTransport(lambda request: response)) as http:
+            with pytest.raises((httpx.HTTPError, DefectDojoError)) as error:
+                await DefectDojoClient(http).resolve_target("example/orders-api", AsyncMock())
+            assert not isinstance(error.value, DefectDojoProductError)
+    asyncio.run(scenario())

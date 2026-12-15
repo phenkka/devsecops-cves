@@ -65,13 +65,14 @@ class DefectDojoFinding(BaseModel):
     dependency_id: int
     test_id: int | None = None
     finding_id: int | None = None
-    status: Literal["synced", "error"]
+    status: Literal["synced", "error", "skipped"]
     error: str | None = None
 
 class DefectDojoDelivery(BaseModel):
     status: Literal["pending", "partial", "synced"]
     revision: int
     findings: list[DefectDojoFinding] = Field(default_factory=list)
+    skipped_projects: dict[str, str] = Field(default_factory=dict)
     updated_at: datetime | None = None
     next_retry_at: datetime | None = None
 

@@ -99,23 +99,42 @@ def test_pipeline_routes_two_projects_and_repeated_requests_without_duplicate_ca
     asyncio.run(scenario())
 
 
-def test_missing_product_retains_partial_delivery_and_retries_after_product_is_available(dojo_case):
+@pytest.mark.parametrize("problem", ["missing", "duplicate"])
+def test_product_lookup_failure_is_logged_and_not_retried_for_this_request(dojo_case, caplog, problem):
     async def scenario():
-        async with dojo_case() as case:
-            key = await case.enqueue()
-            product = case.dd.state.products.pop(200)
+        requests = []
+        async def record(request):
+            requests.append(request)
+        async with dojo_case(hooks={"request": [record]}) as case:
+            key = await case.enqueue(["CVE-2026-1234567"])
+            before = await case.redis.hgetall(key)
+            product = case.dd.state.products[200]
+            if problem == "missing":
+                del case.dd.state.products[200]
+            else:
+                case.dd.state.products[300] = {**product, "id": 300}
             assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
-            saved = await case.redis.hgetall(key)
-            result = json.loads(saved["defectdojo"])
-            assert saved["status"] == "ready" and saved["policy_status"] == "updated"
-            assert result["status"] == "partial" and result["next_retry_at"]
-            assert len(case.dd.state.findings) == 1
-            assert "No exact match in /api/v2/products/" in result["findings"][1]["error"]
-            assert await case.redis.zscore(case.queue, key) is not None
+            result = await get_cve_request(case.redis, key.split(":")[-1])
+            assert result.status == "ready" and result.policy_status == "updated"
+            assert result.defectdojo.status == "partial" and result.defectdojo.next_retry_at is None
+            assert result.defectdojo.findings[0].status == "skipped"
+            assert "example/reports-api" in result.defectdojo.skipped_projects
+            assert await case.redis.zscore(case.queue, key) is None
+            after = await case.redis.hgetall(key)
+            for field in ["alert", "revision", "next_check_at", "discovery"]:
+                assert before[field] == after[field]
             case.dd.state.products[200] = product
-            assert await deliver_request(case.redis, case.client, key, "http://codescoring.test")
-            assert len(case.dd.state.findings) == 2
-            assert len(case.dd.state.writes) == 2  # already delivered card was checkpointed, not patched again
+            case.dd.state.products.pop(300, None)
+            count = len(requests)
+            assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
+            assert len(requests) == count  # even a repeated delivery call makes no HTTP requests
+            logs = [row.getMessage() for row in caplog.records if "automatic delivery stopped" in row.getMessage()]
+            assert len(logs) == 1 and "example/reports-api" in logs[0]
+            assert ("Multiple exact matches" if problem == "duplicate" else "No exact match") in logs[0]
+            # A new explicit POST is allowed to try again after the operator fixes the Product.
+            new_key = await case.enqueue(["CVE-2026-1234567"])
+            assert await deliver_request(case.redis, case.client, new_key, "http://codescoring.test")
+            assert len(case.dd.state.findings) == 1
     asyncio.run(scenario())
 
 
@@ -305,4 +324,96 @@ def test_lost_lease_before_test_creation_prevents_context_and_finding_writes(doj
             assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
             assert case.dd.state.context_writes == [] and case.dd.state.writes == []
             assert await case.redis.hgetall(key) == before
+    asyncio.run(scenario())
+
+
+def test_all_cves_of_missing_project_share_one_lookup_and_do_not_schedule_retries(dojo_case, caplog):
+    async def scenario():
+        calls = []
+        async def record(request):
+            calls.append(request)
+        async with dojo_case(hooks={"request": [record]}) as case:
+            from copy import deepcopy
+            finding = deepcopy(case.cs.state.discovery["findings"][0])
+            finding["vulnerability"]["code"] = "CVE-2026-7654321"
+            case.cs.state.discovery["findings"].append(finding)
+            del case.dd.state.products[100]
+            key = await case.enqueue(["CVE-2026-40894", "CVE-2026-7654321"])
+            assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
+            result = json.loads(await case.redis.hget(key, "defectdojo"))
+            assert len(result["findings"]) == 2 and all(row["status"] == "skipped" for row in result["findings"])
+            assert len(calls) == 1 and calls[0].url.path == "/api/v2/products/"
+            assert result["next_retry_at"] is None and await case.redis.zscore(case.queue, key) is None
+            assert len([row for row in caplog.records if "automatic delivery stopped" in row.getMessage()]) == 1
+    asyncio.run(scenario())
+
+
+def test_retry_other_project_does_not_repeat_permanently_skipped_product_lookup(dojo_case):
+    failed_once = False
+    calls = []
+    async def fail_once(request):
+        nonlocal failed_once
+        calls.append(request)
+        if request.url.path == "/api/v2/products/" and request.url.params["name_exact"] == "example/orders-api" and not failed_once:
+            failed_once = True
+            raise httpx.ConnectError("synthetic temporary failure", request=request)
+    async def scenario():
+        async with dojo_case(hooks={"request": [fail_once]}) as case:
+            del case.dd.state.products[200]
+            key = await case.enqueue()
+            assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
+            result = json.loads(await case.redis.hget(key, "defectdojo"))
+            assert {row["status"] for row in result["findings"]} == {"error", "skipped"}
+            assert result["next_retry_at"] and await case.redis.zscore(case.queue, key) is not None
+            assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
+            result = json.loads(await case.redis.hget(key, "defectdojo"))
+            assert {row["status"] for row in result["findings"]} == {"synced", "skipped"}
+            assert result["next_retry_at"] is None and await case.redis.zscore(case.queue, key) is None
+            assert len(case.dd.state.findings) == 1
+            assert sum(request.url.path == "/api/v2/products/" and request.url.params["name_exact"] == "example/reports-api" for request in calls) == 1
+    asyncio.run(scenario())
+
+
+def test_new_discovery_revision_keeps_project_exclusion_and_skips_new_cves_without_http(dojo_case):
+    async def scenario():
+        calls = []
+        async def record(request):
+            calls.append(request)
+        async with dojo_case(hooks={"request": [record]}) as case:
+            from copy import deepcopy
+            product = case.dd.state.products.pop(100)
+            key = await case.enqueue(["CVE-2026-40894", "CVE-2099-9999999"])
+            assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
+            assert len(calls) == 1
+            case.dd.state.products[100] = product
+            finding = deepcopy(case.cs.state.discovery["findings"][0])
+            finding["vulnerability"]["code"] = "CVE-2099-9999999"
+            case.cs.state.discovery["findings"].append(finding)
+            await case.redis.hset(key, mapping={"recheck_requested": "1", "recheck_done": "[]"})
+            assert await case.process(key)
+            assert await case.redis.hget(key, "revision") == "2"
+            assert await case.redis.zscore(case.queue, key) is not None
+            assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
+            assert len(calls) == 1
+            result = json.loads(await case.redis.hget(key, "defectdojo"))
+            assert len(result["findings"]) == 2 and all(row["status"] == "skipped" for row in result["findings"])
+            assert result["revision"] == 2 and result["next_retry_at"] is None
+            assert await case.redis.zscore(case.queue, key) is None
+    asyncio.run(scenario())
+
+
+def test_product_skip_also_stops_earlier_metadata_error_for_same_project(dojo_case):
+    async def scenario():
+        async with dojo_case() as case:
+            from copy import deepcopy
+            finding = deepcopy(case.cs.state.discovery["findings"][0])
+            finding["vulnerability"]["code"] = "CVE-2026-7654321"
+            finding["vulnerability"].pop("cvss3_severity", None)
+            case.cs.state.discovery["findings"].append(finding)
+            del case.dd.state.products[100]
+            key = await case.enqueue(["CVE-2026-7654321", "CVE-2026-40894"])
+            assert not await deliver_request(case.redis, case.client, key, "http://codescoring.test")
+            result = json.loads(await case.redis.hget(key, "defectdojo"))
+            assert len(result["findings"]) == 2 and all(row["status"] == "skipped" for row in result["findings"])
+            assert result["next_retry_at"] is None and await case.redis.zscore(case.queue, key) is None
     asyncio.run(scenario())

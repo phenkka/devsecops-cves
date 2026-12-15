@@ -6,12 +6,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from service.codescoring import validate_api_url
 
 
-TEST_NAME = "CVE Service"
+TEST_NAME = "cves"
 ENGAGEMENT_NAME = "main"
 
 
 class DefectDojoError(Exception):
     pass
+
+class DefectDojoProductError(DefectDojoError):
+    """A completed lookup found no unambiguous Product; do not retry this project."""
+
 
 class ProjectTarget(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -48,7 +52,7 @@ class DefectDojoClient:
             or type(test.get("test_type")) is not int or test["test_type"] < 1
             or product.get("name") != project_name or engagement.get("name") != ENGAGEMENT_NAME
             or test.get("title") != TEST_NAME or test.get("test_type_name") != TEST_NAME):
-            raise DefectDojoError("Test must belong to the exact Product, its main Engagement and CVE Service test type")
+            raise DefectDojoError("Test must belong to the exact Product, its main Engagement and cves test type")
         return test["test_type"]
 
     async def iter_results(self, path: str, params: dict):
@@ -74,7 +78,10 @@ class DefectDojoClient:
                 raise DefectDojoError("Invalid next DefectDojo page") from exc
             offset += len(page["results"])
 
-    async def find_one(self, path: str, params: dict, expected: dict, *, optional: bool = False) -> dict | None:
+    async def find_one(
+        self, path: str, params: dict, expected: dict, *, optional: bool = False,
+        lookup_error: type[DefectDojoError] = DefectDojoError,
+    ) -> dict | None:
         matches = []
         async for row in self.iter_results(path, params):
             if all(type(row.get(key)) is type(value) and row[key] == value for key, value in expected.items()):
@@ -82,15 +89,18 @@ class DefectDojoClient:
                     raise DefectDojoError("DefectDojo search result has no positive ID")
                 matches.append(row)
         if len(matches) > 1:
-            raise DefectDojoError(f"Multiple exact matches in {path}; manual reconciliation required")
+            raise lookup_error(f"Multiple exact matches in {path}: {expected}; manual reconciliation required")
         if not matches and not optional:
-            raise DefectDojoError(f"No exact match in {path}: {expected}")
+            raise lookup_error(f"No exact match in {path}: {expected}")
         return matches[0] if matches else None
 
     async def resolve_target(self, project_name: str, ensure_owned) -> ProjectTarget:
         if not isinstance(project_name, str) or not project_name.strip():
             raise DefectDojoError("CodeScoring project has no name")
-        product = await self.find_one("/api/v2/products/", {"name_exact": project_name}, {"name": project_name})
+        product = await self.find_one(
+            "/api/v2/products/", {"name_exact": project_name}, {"name": project_name},
+            lookup_error=DefectDojoProductError,
+        )
         engagement = await self.find_one("/api/v2/engagements/", {"product": product["id"], "name": ENGAGEMENT_NAME},
                                          {"product": product["id"], "name": ENGAGEMENT_NAME})
         test_params = {"engagement": engagement["id"], "title": TEST_NAME}
@@ -104,7 +114,7 @@ class DefectDojoClient:
                 })
                 test_type = await self.find_one("/api/v2/test_types/", {"name": TEST_NAME}, {"name": TEST_NAME})
             if test_type.get("active") is not True:
-                raise DefectDojoError("CVE Service test type is not active")
+                raise DefectDojoError("cves test type is not active")
             now = datetime.now(timezone.utc).isoformat()
             await ensure_owned()
             await self.request("POST", "/api/v2/tests/", 201, json={
