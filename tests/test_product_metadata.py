@@ -54,6 +54,13 @@ def test_absent_optional_metadata_has_no_parsing_error(product):
     assert result["external_valid"] and result["regions_valid"] and result["issues"] == []
 
 
+@pytest.mark.parametrize("value", [None, "", "  ", "-", "не указано"])
+def test_unspecified_region_metadata_has_no_parsing_error(value):
+    result = product_metadata(record(extra=[{"name": "DEPLOYED_REGIONS", "value": value}]))
+    assert result["deployed_regions"] == []
+    assert result["regions_valid"] and result["issues"] == []
+
+
 @pytest.mark.parametrize("product", [{"product_meta": {}},
                                       {"product_meta": [None]}, {"product_meta": [{"value": "TRUE"}]}])
 def test_invalid_metadata_is_not_a_confirmed_negative(product):

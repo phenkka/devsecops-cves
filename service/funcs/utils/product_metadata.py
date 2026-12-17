@@ -21,6 +21,8 @@ def product_metadata(product: dict) -> dict:
         if name not in fields:
             continue
         value = row.get("value")
+        if name == "DEPLOYED_REGIONS" and value is None:
+            continue
         if not isinstance(value, str):
             valid[name] = False
             issues.append(f"{name} must be a string")
@@ -32,17 +34,20 @@ def product_metadata(product: dict) -> dict:
         issues.append("EXTERNAL is invalid or has conflicting values")
     external = next(iter(external_values)) == "TRUE" if external_values and valid["EXTERNAL"] else None
     regions = []
+    invalid_region = False
     for value in fields["DEPLOYED_REGIONS"]:
         for region in value.split(","):
             region = region.strip()
             if not region:
                 continue
             if not re.fullmatch(r"[A-Z]{2}", region):
-                valid["DEPLOYED_REGIONS"] = False
-                issues.append("DEPLOYED_REGIONS must contain comma-separated two-letter region codes")
+                invalid_region = True
                 continue
             if region not in regions:
                 regions.append(region)
+    if regions and invalid_region:
+        valid["DEPLOYED_REGIONS"] = False
+        issues.append("DEPLOYED_REGIONS must contain comma-separated two-letter region codes")
     return {"external": external, "deployed_regions": regions,
             "external_valid": valid["EXTERNAL"], "regions_valid": valid["DEPLOYED_REGIONS"],
             "issues": list(dict.fromkeys(issues))}

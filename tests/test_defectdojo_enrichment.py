@@ -17,6 +17,7 @@ from service.funcs.utils.cve_records import CveRecordClient
 from service.funcs.process_cves import process_request
 from service.funcs.enrich_defectdojo import enrich_request
 from service.funcs.prepare_alert import format_request_result
+from service.funcs.send_mattermost import ready_for_mattermost
 from service.funcs.utils.domains import DEFAULT_PRIORITY_DOMAINS, priority_domains
 from service.schemas import CveList
 from service.storage import save_cve_request, get_cve_request
@@ -459,7 +460,10 @@ def test_metadata_regions_limit_endpoint_matching_or_use_defaults(dojo_case, reg
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("metadata", [None, []])
+@pytest.mark.parametrize("metadata", [
+    None, [], [{"name": "DEPLOYED_REGIONS", "value": None}],
+    [{"name": "DEPLOYED_REGIONS", "value": "не указано"}],
+])
 def test_optional_metadata_uses_default_regions_and_completes(dojo_case, metadata):
     async def scenario():
         async with dojo_case() as case:
@@ -472,13 +476,14 @@ def test_optional_metadata_uses_default_regions_and_completes(dojo_case, metadat
             assert match.deployed_regions == [] and match.defectdojo.metadata_status == "checked"
             assert match.defectdojo.matching_endpoint_count == 2
             assert result.defectdojo.next_retry_at is None
+            assert ready_for_mattermost(result, require_defectdojo=True)
     asyncio.run(scenario())
 
 
 def test_invalid_regions_use_defaults_and_retain_metadata_error(dojo_case):
     async def scenario():
         async with dojo_case() as case:
-            case.dd.state.products[100]["product_meta"] = [{"name": "DEPLOYED_REGIONS", "value": "invalid"}]
+            case.dd.state.products[100]["product_meta"] = [{"name": "DEPLOYED_REGIONS", "value": "RU,invalid"}]
             key = await case.enqueue(["CVE-2026-40894"])
             assert not await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
