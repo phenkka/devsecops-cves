@@ -1,0 +1,275 @@
+{
+  "packages": [
+    {
+      "pk": 715,
+      "purl": "pkg:nuget/opentelemetry.api@1.9.0",
+      "name": "opentelemetry.api",
+      "version": "1.9.0",
+      "name_and_version": "opentelemetry.api@1.9.0",
+      "language": {
+        "pk": "C#",
+        "name": "C#"
+      }
+    },
+    {
+      "pk": 716,
+      "purl": "pkg:pypi/requests@2.31.0",
+      "name": "requests",
+      "version": "2.31.0",
+      "name_and_version": "requests@2.31.0",
+      "language": {
+        "pk": "Python",
+        "name": "Python"
+      }
+    }
+  ],
+  "occurrences": [
+    {
+      "pk": 10,
+      "dependency": 715,
+      "project": {
+        "pk": 1,
+        "name": "example/orders-api",
+        "version_pk": 101,
+        "version_name": "main"
+      },
+      "relation": {
+        "pk": "indirect",
+        "name": "Indirect"
+      },
+      "env": "bom",
+      "files": [
+        {
+          "path": "/app/bom.json",
+          "url": null
+        }
+      ]
+    },
+    {
+      "pk": 11,
+      "dependency": 716,
+      "project": {
+        "pk": 2,
+        "name": "example/reports-api",
+        "version_pk": 102,
+        "version_name": "main"
+      },
+      "relation": {
+        "pk": "indirect",
+        "name": "Indirect"
+      },
+      "env": "bom",
+      "files": [
+        {
+          "path": "/app/bom.json",
+          "url": null
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "pk": 1,
+      "dependency": {
+        "pk": 715,
+        "name": "opentelemetry.api",
+        "version": "1.9.0",
+        "name_and_version": "opentelemetry.api@1.9.0",
+        "language": {
+          "pk": "C#",
+          "name": "C#"
+        }
+      },
+      "project": {
+        "pk": 1,
+        "name": "example/orders-api",
+        "version_pk": 101,
+        "version_name": "main"
+      },
+      "vulnerability": {
+        "pk": 2508,
+        "code": "CVE-2026-40894",
+        "cvss3_severity": {
+          "pk": "MEDIUM",
+          "name": "Medium"
+        }
+      },
+      "relation": {
+        "pk": "indirect",
+        "name": "Indirect"
+      },
+      "envs": [
+        "bom"
+      ],
+      "files": [
+        {
+          "path": "/app/bom.json",
+          "url": null
+        }
+      ],
+      "fixed_version": "1.15.3"
+    }
+  ],
+  "records": {
+    "CVE-2026-40894": {
+      "dataType": "CVE_RECORD",
+      "dataVersion": "5.2",
+      "cveMetadata": {
+        "cveId": "CVE-2026-40894",
+        "state": "PUBLISHED"
+      },
+      "containers": {
+        "cna": {
+          "descriptions": [
+            {
+              "lang": "en",
+              "value": "Synthetic local test record; not an actual CNA advisory."
+            }
+          ],
+          "affected": [
+            {
+              "packageURL": "pkg:nuget/opentelemetry.api",
+              "defaultStatus": "unaffected",
+              "versions": [
+                {
+                  "version": "0",
+                  "lessThan": "1.15.3",
+                  "versionType": "semver",
+                  "status": "affected"
+                }
+              ]
+            }
+          ],
+          "metrics": [
+            {
+              "cvssV3_1": {
+                "version": "3.1",
+                "baseSeverity": "MEDIUM"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "CVE-2026-1234567": {
+      "dataType": "CVE_RECORD",
+      "dataVersion": "5.2",
+      "cveMetadata": {
+        "cveId": "CVE-2026-1234567",
+        "state": "PUBLISHED"
+      },
+      "containers": {
+        "cna": {
+          "descriptions": [
+            {
+              "lang": "en",
+              "value": "Synthetic local test record; not an actual CNA advisory."
+            }
+          ],
+          "affected": [
+            {
+              "packageURL": "pkg:pypi/requests",
+              "defaultStatus": "unaffected",
+              "versions": [
+                {
+                  "version": "0",
+                  "lessThan": "2.32.0",
+                  "versionType": "python",
+                  "status": "affected"
+                }
+              ]
+            }
+          ],
+          "metrics": [
+            {
+              "cvssV3_1": {
+                "version": "3.1",
+                "baseSeverity": "MEDIUM"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "github_advisories": {
+    "CVE-2099-1111111": [
+      {
+        "ghsa_id": "GHSA-xxxx-xxxx-0001",
+        "cve_id": "CVE-2099-1111111",
+        "withdrawn_at": null,
+        "vulnerabilities": [
+          {
+            "package": {
+              "ecosystem": "pip",
+              "name": "requests"
+            },
+            "vulnerable_version_range": ">= 2.0.0, < 2.32.0"
+          }
+        ],
+        "severity": "high"
+      }
+    ]
+  },
+  "osv_records": {
+    "GHSA-xxxx-xxxx-0001": {
+      "id": "GHSA-xxxx-xxxx-0001",
+      "aliases": [
+        "CVE-2099-1111111"
+      ],
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "PyPI",
+            "name": "requests",
+            "purl": "pkg:pypi/requests"
+          },
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "2.0.0"
+                },
+                {
+                  "fixed": "2.32.0"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "database_specific": {
+        "severity": "HIGH"
+      }
+    },
+    "CVE-2099-2222222": {
+      "id": "CVE-2099-2222222",
+      "affected": [
+        {
+          "package": {
+            "ecosystem": "NuGet",
+            "name": "opentelemetry.api",
+            "purl": "pkg:nuget/opentelemetry.api"
+          },
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "1.15.3"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "database_specific": {
+        "severity": "HIGH"
+      }
+    }
+  }
+}

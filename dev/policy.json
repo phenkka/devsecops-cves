@@ -1,0 +1,50 @@
+{
+  "pk": 1,
+  "name": "cve-test",
+  "product_module": {
+    "pk": "osa",
+    "name": "OSA"
+  },
+  "stages": [
+    {
+      "pk": "proxy",
+      "name": "proxy"
+    }
+  ],
+  "level": {
+    "pk": "info",
+    "name": "Info"
+  },
+  "groups": [],
+  "proprietors": [],
+  "projects": [],
+  "created_at": "2026-12-11T08:40:40.782756Z",
+  "is_active": false,
+  "is_blocks_build": false,
+  "is_block_delayed": false,
+  "block_delay": 1,
+  "osa_components": [
+    {
+      "pk": "packages",
+      "name": "Packages"
+    }
+  ],
+  "artifact_repositories": [],
+  "conditions": {
+    "children": [
+      {
+        "value": {
+          "name": "",
+          "items": [
+            "CVE-2021-44228",
+            "CVE-2024-3094"
+          ]
+        },
+        "operator": "contains",
+        "parameter": "vulnerability_id_list"
+      }
+    ],
+    "connector": "and"
+  },
+  "description": null
+}
