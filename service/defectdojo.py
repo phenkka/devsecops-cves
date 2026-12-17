@@ -86,12 +86,16 @@ class DefectDojoClient:
         return list(endpoints.values())
 
 
-@asynccontextmanager
-async def create_defectdojo_client():
+def defectdojo_enabled() -> bool:
     enabled = os.getenv("DEFECTDOJO_ENABLED", "false").lower()
     if enabled not in {"true", "false"}:
         raise ValueError("DEFECTDOJO_ENABLED must be true or false")
-    if enabled == "false":
+    return enabled == "true"
+
+
+@asynccontextmanager
+async def create_defectdojo_client():
+    if not defectdojo_enabled():
         yield None
         return
     url = validate_api_url(os.environ["DEFECTDOJO_URL"])

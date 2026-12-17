@@ -29,6 +29,12 @@ def priority_domains(value: str) -> tuple[str, ...]:
     return domains
 
 
+def domains_for_regions(domains: tuple[str, ...], regions: list[str]) -> tuple[str, ...]:
+    region_suffixes = {region.lower() for region in regions}
+    selected = tuple(domain for domain in domains if domain.rsplit(".", 1)[-1] in region_suffixes)
+    return selected or domains
+
+
 def matched_domain(host: str, domains: tuple[str, ...]) -> str | None:
     try:
         normalized = normalize_domain(host)

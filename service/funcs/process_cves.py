@@ -1,22 +1,17 @@
 import asyncio
 import json
 import logging
-import os
 from datetime import datetime, timedelta, timezone
 import httpx
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
 from service.funcs.add_cves import add_cves
-from service.defectdojo import create_defectdojo_client
-from service.funcs.enrich_defectdojo import enrich_request
-from service.codescoring import CodeScoringClient, CodeScoringError, create_codescoring_client
-from service.redis_client import create_redis_client
+from service.codescoring import CodeScoringClient, CodeScoringError
 from service.schemas import AlertData, CveList, RequestStatus
-from service.storage import DEFECTDOJO_PENDING_KEY, PENDING_REQUESTS_KEY, RequestStore, requeue_due_requests
+from service.storage import RequestStore
 from service.funcs.utils.leases import LeaseLost, hold_lease
-from service.funcs.utils.cve_records import CveRecordClient, CveRecordError, create_cve_record_client
+from service.funcs.utils.cve_records import CveRecordClient, CveRecordError
 from service.funcs.find_components import discover_cve, summarize_lookup
-from service.funcs.utils.advisories import AdvisoryClients, create_advisory_clients
+from service.funcs.utils.advisories import AdvisoryClients
 from service.funcs.prepare_alert import prepare_alert
 
 
@@ -168,58 +163,3 @@ async def process_claimed_request(
     }, next_check, defectdojo_at)
     logger.info("Request %s ready; alert data retained", key)
     return True
-
-async def run_worker() -> None:
-    url = os.environ["CODESCORING_URL"]
-    token = os.environ["CODESCORING_TOKEN"]
-    records_url = os.environ["CVE_RECORD_URL"]
-    policy_id = int(os.environ["CODESCORING_POLICY_ID"])
-    cve_list_path = os.environ["CODESCORING_CVE_LIST_PATH"]
-    interval = float(os.getenv("WORKER_POLL_INTERVAL", "5"))
-    recheck_interval = float(os.getenv("CVE_RECHECK_INTERVAL", "3600"))
-    dojo_retry = float(os.getenv("DEFECTDOJO_RETRY_INTERVAL", "60"))
-    if not 0 < dojo_retry <= 86400:
-        raise ValueError("DefectDojo retry interval must be between 0 and 86400 seconds")
-    if not 0 < recheck_interval <= 2592000:
-        raise ValueError("Recheck interval must be between 0 and 2592000 seconds")
-    if not 0 < interval <= 3600:
-        raise ValueError("Worker poll interval must be between 0 and 3600 seconds")
-
-    async with (
-        create_defectdojo_client() as defectdojo,
-        create_codescoring_client(url, token, policy_id, cve_list_path) as codescoring,
-        create_cve_record_client(records_url) as records,
-        create_advisory_clients(
-            os.getenv("GITHUB_ADVISORY_URL", "https://api.github.com"),
-            os.getenv("OSV_URL", "https://api.osv.dev"),
-            os.getenv("GITHUB_TOKEN", ""),
-        ) as advisories,
-    ):
-        redis = create_redis_client()
-        try:
-            logger.info("Worker started, policy %s", policy_id)
-            while True:
-                try:
-                    await requeue_due_requests(redis)
-                    async for key in redis.sscan_iter(PENDING_REQUESTS_KEY, count=100):
-                        try:
-                            await process_request(redis, codescoring, key, records, advisories, recheck_interval, defectdojo is not None)
-                        except (RedisError, httpx.HTTPError, CodeScoringError, CveRecordError, ValueError, KeyError, TypeError) as exc:
-                            logger.warning("Request %s retained: %s", key, type(exc).__name__)
-                    if defectdojo is not None:
-                        due = await redis.zrangebyscore(DEFECTDOJO_PENDING_KEY, "-inf", datetime.now(timezone.utc).timestamp(), start=0, num=1)
-                        for key in due:
-                            try:
-                                await enrich_request(redis, defectdojo, key, dojo_retry)
-                            except (RedisError, ValueError, KeyError, TypeError) as exc:
-                                logger.warning("DefectDojo request %s retained: %s", key, type(exc).__name__)
-                except RedisError as exc:
-                    logger.warning("Redis unavailable: %s", type(exc).__name__)
-                await asyncio.sleep(interval)
-        finally:
-            await redis.aclose()
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    asyncio.run(run_worker())

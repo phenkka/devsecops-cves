@@ -69,6 +69,7 @@ def test_purl_matching_keeps_ecosystems_namespaces_and_qualifiers():
     assert not same_package(base, PackageURL.from_string("pkg:maven/other.example/parser@1.2.3"))
     assert not same_package(base, PackageURL.from_string("pkg:npm/parser@1.2.3"))
     assert versioned_purl(base, installed, "1.2.3") == "pkg:maven/org.example/parser@1.2.3?classifier=sources"
+    assert versioned_purl(base, installed, "2.0.0") == "pkg:maven/org.example/parser@2.0.0?classifier=sources"
 
 
 def test_nuget_is_case_insensitive_and_pypi_normalizes_separators():

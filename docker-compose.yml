@@ -79,14 +79,14 @@ services:
   worker:
     profiles: ["worker", "mock"]
     build: .
-    command: ["python", "-m", "service.funcs.worker"]
+    command: ["celery", "-A", "service.celery_app:app", "worker", "--loglevel=INFO", "--concurrency=1"]
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       CODESCORING_URL: ${CODESCORING_URL:-http://mock-codescoring:8081}
       CODESCORING_TOKEN: ${CODESCORING_TOKEN:-test-token}
       CODESCORING_POLICY_ID: ${CODESCORING_POLICY_ID:-1}
       CODESCORING_CVE_LIST_PATH: ${CODESCORING_CVE_LIST_PATH:-/children/0/value/items}
-      WORKER_POLL_INTERVAL: ${WORKER_POLL_INTERVAL:-5}
+      CELERY_RETRY_INTERVAL: ${CELERY_RETRY_INTERVAL:-5}
       CVE_RECORD_URL: ${CVE_RECORD_URL:-https://cveawg.mitre.org}
       GITHUB_ADVISORY_URL: ${GITHUB_ADVISORY_URL:-https://api.github.com}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
@@ -97,6 +97,18 @@ services:
       DEFECTDOJO_TOKEN: ${DEFECTDOJO_TOKEN:-}
       DEFECTDOJO_RETRY_INTERVAL: ${DEFECTDOJO_RETRY_INTERVAL:-60}
       DEFECTDOJO_PRIORITY_DOMAINS: ${DEFECTDOJO_PRIORITY_DOMAINS:-goldapple.ru,goldapple.by,goldapple.kz,goldapple.ae,goldapple.sa,goldapple.qa}
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  beat:
+    profiles: ["worker", "mock"]
+    build: .
+    command: ["celery", "-A", "service.celery_app:app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule", "--pidfile=/tmp/celerybeat.pid"]
+    environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      CELERY_BEAT_INTERVAL: ${CELERY_BEAT_INTERVAL:-60}
     depends_on:
       redis:
         condition: service_healthy

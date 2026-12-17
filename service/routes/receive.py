@@ -5,6 +5,7 @@ from redis.exceptions import RedisError
 from service.redis_client import get_redis
 from service.schemas import AcceptedRequest, CveList
 from service.storage import save_cve_request
+from service.tasks import publish_cve_request
 
 
 router = APIRouter(tags=["CVE"])
@@ -29,4 +30,5 @@ async def receive_cves(
             detail="Could not save the request to Redis",
         ) from exc
 
+    await publish_cve_request(request_id, redis)
     return {"message": "accepted", "request_id": request_id}

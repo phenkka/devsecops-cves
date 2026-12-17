@@ -11,10 +11,9 @@ import pytest
 from redis.asyncio import Redis
 from redis.exceptions import LockNotOwnedError
 from service.funcs.utils.leases import LeaseLost, RedisLease, hold_lease
-from service.funcs.worker import process_request
+from service.funcs.process_cves import process_request
 from service.storage import RequestStore, requeue_due_requests
 import service.storage as storage
-import service.funcs.worker as worker
 
 
 @pytest.fixture
@@ -31,7 +30,6 @@ def redis_case(monkeypatch):
     policy_key = f"cve:policy:{policy_id}:lock"
     monkeypatch.setattr(storage, "PENDING_REQUESTS_KEY", pending)
     monkeypatch.setattr(storage, "RECHECK_REQUESTS_KEY", recheck)
-    monkeypatch.setattr(worker, "PENDING_REQUESTS_KEY", pending)
 
     @asynccontextmanager
     async def connect():

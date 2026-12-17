@@ -132,7 +132,4 @@ def affected_status(product: dict, version: str) -> str:
 def versioned_purl(base: PackageURL, installed: PackageURL, version: str) -> str:
     if not same_package(base, installed):
         raise ValueError("Installed package does not match the CNA coordinates")
-    return PackageURL(
-        type=installed.type, namespace=installed.namespace, name=installed.name, version=version,
-        qualifiers=installed.qualifiers, subpath=installed.subpath,
-    ).to_string()
+    return installed._replace(version=version).to_string()

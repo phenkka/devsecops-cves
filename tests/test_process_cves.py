@@ -9,7 +9,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from service.codescoring import CodeScoringError
 from service.storage import (UPDATE_REQUEST_SCRIPT, COMPLETE_REQUEST_SCRIPT, ACKNOWLEDGE_REQUEST_SCRIPT)
-from service.funcs.worker import process_request
+from service.funcs.process_cves import process_request
 
 
 def written_fields(redis):
@@ -270,7 +270,7 @@ def test_failed_lookup_is_reported_and_scheduled_without_blocking_policy(setup_r
 
 
 def test_checkpoint_survives_interruption_on_second_cve(setup_request, monkeypatch):
-    import service.funcs.worker as worker
+    import service.funcs.process_cves as worker
     redis, sender, _, _ = setup_request
     redis.hgetall.return_value["cves"] = json.dumps(["CVE-2021-44228", "CVE-2024-3094"])
     original = worker.discover_cve
@@ -320,7 +320,7 @@ def test_resume_alert_stage_without_lookup_or_policy_write(setup_request, status
 
 
 def test_failed_alert_preparation_retries_only_alert(setup_request, monkeypatch):
-    import service.funcs.worker as worker
+    import service.funcs.process_cves as worker
     redis, sender, _, pipe = setup_request
     prepare = worker.prepare_alert
     def fail(*args):

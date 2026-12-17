@@ -6,7 +6,7 @@ import logging
 import httpx
 from redis.asyncio import Redis
 from service.defectdojo import DefectDojoClient, DefectDojoError, DefectDojoProductError
-from service.funcs.utils.domains import matched_domain
+from service.funcs.utils.domains import domains_for_regions, matched_domain
 from service.funcs.utils.product_metadata import product_metadata
 from service.funcs.utils.leases import LeaseLost, hold_lease
 from service.schemas import AlertData, DefectDojoEndpoint
@@ -14,14 +14,13 @@ from service.storage import RequestStore
 
 
 logger = logging.getLogger(__name__)
-PRIORITY_RULE = "external_or_domain_v1"
+PRIORITY_RULE = "regional_endpoint_v1"
 
 
 def error_reason(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"DefectDojo HTTP {exc.response.status_code}"
     return str(exc) if isinstance(exc, DefectDojoError) else type(exc).__name__
-
 
 
 async def enrich_request(redis: Redis, client: DefectDojoClient, key: str, retry_interval: float = 60) -> bool:
@@ -49,28 +48,30 @@ async def enrich_request(redis: Redis, client: DefectDojoClient, key: str, retry
                 projects = dict.fromkeys((match["project"]["pk"], match["project"]["name"])
                                          for cve in alert.cves for match in cve.matches)
                 results = {identity: row for identity, row in old.items() if identity in projects}
+                result = {
+                    "status": "pending", "base_url": str(client.http.base_url).rstrip("/"),
+                    "revision": alert.revision, "domains": list(client.domains),
+                    "skipped_projects": skipped,
+                }
                 deadline = asyncio.get_running_loop().time() + 30
                 completed = 0
                 for project_id, name in projects:
                     identity = (project_id, name)
                     before = old.get(identity, {})
                     if (before.get("status") == "checked" and before.get("revision") == alert.revision
-                        and before.get("domains") == list(client.domains) and before.get("priority_rule") == PRIORITY_RULE):
+                        and before.get("domains") == result["domains"] and before.get("priority_rule") == PRIORITY_RULE):
                         completed += 1
                         continue
                     row = {"project_id": project_id, "project_name": name, "product_id": before.get("product_id"),
-                           "status": "error", "priority": before.get("priority", "normal"),
+                           "status": "error",
                            "priority_endpoints": before.get("priority_endpoints", []),
                            "endpoint_count": before.get("endpoint_count"), "checked_at": before.get("checked_at"),
-                           "stale": before.get("checked_at") is not None, "error": None, "revision": alert.revision,
-                           "domains": list(client.domains), "priority_rule": PRIORITY_RULE,
+                           "revision": alert.revision,
+                           "domains": result["domains"], "priority_rule": PRIORITY_RULE,
                            "external": before.get("external"), "deployed_regions": before.get("deployed_regions", []),
                            "metadata_status": "pending", "endpoints_status": "pending",
                            "metadata_stale": before.get("external") is not None or bool(before.get("deployed_regions")),
-                           "endpoints_stale": before.get("endpoint_count") is not None or bool(before.get("priority_endpoints")),
-                           "metadata_checked_at": before.get("metadata_checked_at"),
-                           "endpoints_checked_at": before.get("endpoints_checked_at"),
-                           "priority_reasons": before.get("priority_reasons", [])}
+                           "endpoints_stale": before.get("endpoint_count") is not None or bool(before.get("priority_endpoints"))}
                     if name in skipped:
                         row.update(status="skipped", error=skipped[name])
                     else:
@@ -92,18 +93,21 @@ async def enrich_request(redis: Redis, client: DefectDojoClient, key: str, retry
                                     (not metadata["external_valid"] and before.get("external") is not None)
                                     or (not metadata["regions_valid"] and bool(before.get("deployed_regions")))
                                 )
-                                if not errors:
-                                    row["metadata_checked_at"] = datetime.now(timezone.utc).isoformat()
+                                regions = metadata["deployed_regions"] if metadata["regions_valid"] else []
+                                domains = domains_for_regions(client.domains, regions)
+                                row["priority_endpoints"] = [
+                                    endpoint for endpoint in row["priority_endpoints"]
+                                    if matched_domain(endpoint["host"], domains)
+                                ]
                                 try:
                                     endpoints = await client.get_endpoints(row["product_id"])
                                     matched = []
                                     for endpoint in endpoints:
-                                        domain = matched_domain(endpoint["host"], client.domains)
+                                        domain = matched_domain(endpoint["host"], domains)
                                         if domain:
                                             matched.append(DefectDojoEndpoint(**endpoint, matched_domain=domain).model_dump())
                                     row.update(priority_endpoints=matched, endpoint_count=len(endpoints),
-                                               endpoints_status="checked", endpoints_stale=False,
-                                               endpoints_checked_at=datetime.now(timezone.utc).isoformat())
+                                               endpoints_status="checked", endpoints_stale=False)
                                 except (httpx.HTTPError, DefectDojoError, ValueError, KeyError, TypeError, TimeoutError) as exc:
                                     row["endpoints_status"] = "error"
                                     errors.append("endpoints: " + error_reason(exc))
@@ -119,32 +123,26 @@ async def enrich_request(redis: Redis, client: DefectDojoClient, key: str, retry
                             for source in ["metadata_status", "endpoints_status"]:
                                 if row[source] == "pending":
                                     row[source] = "error"
-                    # Either independent positive signal raises priority, even if the other check failed.
-                    row["priority_reasons"] = (["external"] if row["external"] is True else []) + (
-                        ["endpoint_domain"] if row["priority_endpoints"] else [])
+                    row["priority_reasons"] = ["endpoint_domain"] if row["priority_endpoints"] else []
                     row["priority"] = "high" if row["priority_reasons"] else "normal"
                     row["stale"] = row["metadata_stale"] or row["endpoints_stale"]
                     if row["status"] == "error":
                         logger.warning("DefectDojo request %s, project %r: %s", key, name, row["error"])
                     results[identity] = row
                     completed += 1
-                    await store.update({"defectdojo_endpoints": json.dumps({
-                        "status": "pending", "base_url": str(client.http.base_url).rstrip("/"),
-                        "revision": alert.revision, "domains": list(client.domains),
-                        "projects": list(results.values()), "skipped_projects": skipped,
-                        "updated_at": datetime.now(timezone.utc).isoformat(),
-                    }, ensure_ascii=False)})
+                    result.update(projects=list(results.values()), updated_at=datetime.now(timezone.utc).isoformat())
+                    await store.update({"defectdojo_endpoints": json.dumps(result, ensure_ascii=False)})
                 rows = list(results.values())
                 failed = any(row["status"] != "checked" for row in rows)
                 retryable = any(row["status"] == "error" for row in rows)
                 unfinished = completed < len(projects)
                 now = datetime.now(timezone.utc)
                 retry_at = now + timedelta(seconds=retry_interval) if retryable or unfinished else None
-                result = {"status": "partial" if failed else "pending" if unfinished else "checked",
-                          "base_url": str(client.http.base_url).rstrip("/"),
-                          "revision": alert.revision, "domains": list(client.domains), "projects": rows,
-                          "skipped_projects": skipped, "updated_at": now.isoformat(),
-                          "next_retry_at": retry_at.isoformat() if retry_at else None}
+                result.update(
+                    status="partial" if failed else "pending" if unfinished else "checked",
+                    projects=rows, updated_at=now.isoformat(),
+                    next_retry_at=retry_at.isoformat() if retry_at else None,
+                )
                 await store.finish_defectdojo({"defectdojo_endpoints": json.dumps(result, ensure_ascii=False)}, retry_at)
                 logger.info("DefectDojo endpoint check %s: %s", key, result["status"])
                 return not (failed or unfinished)

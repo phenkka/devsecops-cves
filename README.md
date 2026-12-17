@@ -1,496 +1,206 @@
 # CVE Service
+# локальный запуск через Docker
 
-FastAPI-сервис для приёма списков CVE и временного хранения заявок в Redis.
+Инструкция для полного локального прогона: приём CVE, обработка Celery, обновление
+политики CodeScoring, проверка ДД и получение результата
 
-Схема взаимодействия с внешним сервисом: [CVE в политику и поиск проектов по компоненту](docs/integration.md).
-Приём CVE: `POST /cves`; чтение результата: `GET /cves/{request_id}`.
-Опциональное чтение дополнительных полей и конечных точек DefectDojo для приоритета алертов: [настройка и локальная проверка](docs/defectdojo.md).
+## Что нужно
 
-## Docker Compose
+- Запущенный Docker Desktop с Docker Compose
+- Терминал в папке проекта
+- Свободные порты `8000`, `8081`, `8083` и `6379`
+- Файлы `dev/mock_codescoring.py`, `dev/mock_defectdojo.py`, `dev/policy.json`, `dev/discovery.json`
+  Папка `dev/` исключена из Git: при переносе проекта через Git её нужно скопировать отдельно
 
-Нужен запущенный Docker с Compose. Python на хосте для этого варианта не нужен.
+Python на компьютере устанавливать не требуется. Для запросов используются
+`curl` в macOS/Linux и `curl.exe` в Windows PowerShell
 
-Скопируйте пример настроек и при необходимости измените `REDIS_URL` в `.env`:
+## 1. Подготовить настройки
+
+Создай отдельный файл `.env.local` в папке проекта
+
+macOS/Linux:
 
 ```bash
 cp .env.example .env
-docker compose up --build -d --wait
 ```
 
-Сервис: http://127.0.0.1:8000, Swagger UI: http://127.0.0.1:8000/docs.
-Порты API (8000) и Redis (6379) опубликованы только на локальном интерфейсе хоста.
-API запускается после успешного healthcheck Redis.
-
-```bash
-docker compose ps
-docker compose logs -f cve-service
-```
-
-Остановка и удаление контейнера:
-
-```bash
-docker compose down
-```
-
-После изменения кода или зависимостей повторите команду запуска с `--build`.
-В образ устанавливаются зависимости из единого `requirements.txt`, включая пакеты для тестов.
-Приложение запускается от непривилегированного пользователя, без автоматической перезагрузки.
-Healthcheck проверяет HTTP-ответ `/openapi.json`.
-
-## Локальный запуск
-
-Нужны Python 3.11+ с pip и venv и запущенный Redis.
-При локальном запуске API сначала запустите только Redis через `docker compose up -d redis`.
-Порт 8000 должен быть свободен.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m uvicorn main:app --reload
-```
-
-Swagger UI: http://127.0.0.1:8000/docs
-
-Адрес Redis задаётся переменной `REDIS_URL`. По умолчанию для локального запуска:
-`redis://127.0.0.1:6379/0`. Compose читает `REDIS_URL` из окружения или `.env`;
-если значение не задано, используется `redis://redis:6379/0`.
-При запуске Python напрямую `.env` не загружается автоматически: задайте адрес через
-`export REDIS_URL=redis://127.0.0.1:6379/0` или используйте локальное значение по умолчанию.
-Файл `.env` исключён из Git; `.env.example` содержит только пример настроек.
-Клиент Redis создаётся один раз при старте приложения и закрывается при остановке.
-
-## Приём списка
-
-```bash
-curl --fail-with-body http://127.0.0.1:8000/cves \
-  -H 'Content-Type: application/json' \
-  -d '{"cves": ["CVE-2021-44228", "CVE-2022-22965"]}'
-```
-
-Ответ `200 OK`:
-
-```json
-{"message": "accepted", "request_id": "550e8400-e29b-41d4-a716-446655440000"}
-```
-
-`request_id` — UUID сохранённой заявки; он совпадает с полем `id` в Redis.
-Один запрос со списком CVE получает один ID. Результат доступен через `GET /cves/{request_id}`.
-
-Контракт `POST /cves`:
-
-- JSON-объект с единственным обязательным полем `cves`: непустой список строк.
-- Идентификатор: `CVE-`, четыре цифры года, дефис, минимум четыре цифры номера.
-- Неправильное тело или идентификатор: `422 Unprocessable Entity`. Весь запрос отклоняется.
-- Повторы допускаются. Регистр и пробелы не исправляются автоматически.
-- Проверяется только формат; существование записи CVE не проверяется.
-- `200` возвращается после успешного выполнения записи в Redis.
-- Ошибка записи в Redis: `503 Service Unavailable`, успешный приём не подтверждается.
-- При отсутствии Redis на старте API не запускается.
-- Фоновый worker в профиле `mock` отправляет заявки в локальную имитацию CodeScoring.
-- Ответ `200` от нашей ручки подтверждает запись в Redis, а не завершение отправки.
-
-## Получение статуса и данных алерта
-
-После POST возьмите `request_id` из ответа. В PowerShell:
+Windows PowerShell:
 
 ```powershell
-curl.exe "http://localhost:8000/cves/ID_ИЗ_ОТВЕТА"
+Copy-Item .env.example .env
 ```
 
-Пока обработка идёт, GET возвращает `status` и `alert: null`. При `status: ready`
-поле `alert.cves` содержит результат по каждой CVE: `matches[].project` — проект
-и его версия, `component` — имя, версия, PURL и технология, `locations` — файлы,
-окружения и тип зависимости. Также возвращаются известные версии исправления,
-достижимость, источники и дополнительные условия применимости. Пример и значения
-полей описаны в [документации интеграции](docs/integration.md#ручка-выдачи).
-Это данные для получателя, который формирует и отправляет сообщение в мессенджер.
-`policy_status: updated` подтверждает обновление списка, а не включение блокировки.
-
-GET возвращает `200` для существующей заявки, `404` для неизвестного ID, `422`
-для неправильного UUID и `503` при недоступном Redis. Повторный GET сохраняет результат.
-Получатель опрашивает по `request_id`. Поля `lookup_status` и `next_check_at` показывают,
-нужна ли повторная проверка, `revision` — версию содержимого алерта. Для новых
-результатов уже готовой заявки получатель продолжает опрос и учитывает пару
-`request_id` + `revision`. Время проверки без изменения сведений не повышает ревизию.
-Автоматической отправки в мессенджер, подтверждения доставки и удаления по TTL нет.
-
-## Хранение в Redis
-
-Один POST создаёт одну заявку с уникальным UUID. Повторный POST создаёт новую заявку,
-даже если список CVE совпадает: идентификатор для дедупликации пока не согласован.
-
-- Hash `cve:request:<UUID>`: поля `id`, `cves` (список в JSON), `status=pending`, `created_at` (UTC).
-- Set `cve:pending`: ключи заявок, ожидающих обработки. Порядок обработки не задаётся.
-- Sorted set `cve:recheck`: заявки на отложенный поиск; score — время следующей проверки в Unix-секундах.
-- Hash и включение в набор записываются одной Redis-транзакцией.
-- Этапы: `pending` → `updating_policy` → `policy_updated` → `processing` → `enriched` → `preparing_alert` → `ready`.
-- `policy_status=updated` сохраняется независимо от этапа поиска, поэтому повторная проверка не отправляет политику ещё раз.
-- Во время обработки ключ остаётся в `cve:pending`; после перезапуска worker может повторить незавершённую отправку.
-- Поле `discovery` — JSON с результатами обоих способов поиска отдельно для каждой CVE. Сохраняется после обработки каждой CVE, чтобы продолжить после сбоя.
-- После подтверждённого обновления политики сохраняются `policy_updated`, `policy_status=updated` и `policy_id`. Затем выполняются поиск и подготовка `alert`; только готовый результат записывается со статусом `ready` и исключается из `cve:pending` одним Lua-скриптом с проверкой владельца. Сам hash остаётся в Redis.
-- При ошибке записи политики заявка остаётся в очереди до повтора. Ошибки источников сохраняются в `discovery` и `alert.cves[].sources`, не останавливая остальные источники. Незавершённый поиск или подготовка алерта повторяются с сохранённого этапа; `last_error` и `failed_stage` описывают ошибку самого этапа.
-- При `unconfirmed` или `partial` новая проверка назначается через `CVE_RECHECK_INTERVAL` (по умолчанию 3600 секунд). Подтверждённые CVE того же запроса повторно не ищутся. Очередь и дата сохраняются после перезапуска.
-- `updated_at` хранит время последнего изменения, `completed_at` — завершения. TTL не установлен. GET результата не удаляет заявку и не подтверждает доставку сообщения.
-
-Посмотреть сохранённые заявки:
-
-```bash
-docker compose exec redis redis-cli SMEMBERS cve:pending
-docker compose exec redis redis-cli HGETALL cve:request:<UUID>
-```
-
-Redis хранит AOF в volume `redis-data`. Обычный перезапуск контейнера сохраняет записи.
-`appendfsync everysec` допускает потерю примерно последней секунды записей при аварии.
-Volume сохраняется при `docker compose down`; его удаление удалит данные.
-
-## Проверка
-
-В активированном виртуальном окружении:
-
-```bash
-python -m pip install -r requirements.txt
-python -m pytest -q
-```
-
-Unit-тесты используют подмену Redis-клиента. Интеграционные тесты гонок требуют
-отдельного локального Redis. Они используют собственные случайные ключи и не делают FLUSHDB.
-Пример для свободного порта 16389:
-
-```powershell
-docker run --rm -d --name cve-races-check -p 127.0.0.1:16389:6379 redis:8.4-alpine
-$env:CVE_TEST_REDIS_URL="redis://127.0.0.1:16389/0"
-python -m pytest -q
-Remove-Item Env:CVE_TEST_REDIS_URL
-docker stop cve-races-check
-```
-
-Проверяются два worker и отдельные процессы, конкуренция за политику, истечение TTL,
-продление, остановка владельца при потере замка, запрет старой записи и гонка планировщиков.
-Без `CVE_TEST_REDIS_URL` эти тесты пропускаются. Разрешён только localhost Redis.
-
-## Структура
-
-```text
-main.py                    # создание приложения и подключение роутеров
-service/
-    __init__.py
-    schemas.py             # модели запросов, статусов, результата и алерта
-    redis_client.py        # подключение, lifespan и зависимость Redis
-    storage.py             # запись заявки и набора pending одной транзакцией
-    codescoring.py         # общий HTTP-клиент CodeScoring
-    defectdojo.py          # клиент API v2: Product, дополнительные поля, конечные точки
-    funcs/
-        __init__.py
-        find_components.py # два способа поиска компонентов и проектов
-        add_cves.py        # дополнение списка CVE в политике
-        prepare_alert.py   # подготовка данных алерта
-        enrich_defectdojo.py # EXTERNAL/регионы/конечные точки ДД и приоритет алерта
-        worker.py          # обработка CVE, статусы и повторные попытки
-        utils/
-            __init__.py
-            cve_records.py   # чтение первичной записи CVE.org/CNA
-            purl_matching.py # координаты CNA и сравнение версий
-            advisories.py    # отдельные HTTP-клиенты GitHub и OSV
-            advisory_matching.py # координаты и правила версий GitHub/OSV
-            leases.py        # захват, продление и освобождение блокировок
-            domains.py       # точное сопоставление домена и его поддоменов
-            product_metadata.py # разбор EXTERNAL и DEPLOYED_REGIONS
-    routes/
-        __init__.py
-        receive.py         # POST /cves
-        results.py         # GET /cves/{request_id}
-tests/
-    test_cves.py
-requirements.txt           # рабочие и тестовые зависимости
-.env.example               # пример переменных окружения
-Dockerfile
-docker-compose.yml
-```
-
-## Зависимости
-
-Пакеты устанавливаются через pip. Версии рабочих и тестовых зависимостей,
-включая транзитивные, закреплены через `==` в одном файле `requirements.txt`.
-
-## Фоновая отправка CVE
-
-Этапы находятся в `service/funcs`: `find_components.py`, `add_cves.py`,
-`prepare_alert.py`. Worker из `service.funcs.worker` вызывает их по порядку,
-сохраняет статусы и результаты, повторяет незавершённые этапы.
-`CodeScoringClient` в `service/codescoring.py` выполняет запросы к API;
-получение текущего списка, объединение CVE и отправка обновления собраны в `funcs/add_cves.py`.
-Для обработки CVE используется один worker. Worker и команда проверки связи
-используют общий `CodeScoringClient` для любого сервера.
-Клиент выполняет GET/PATCH `/api/policies/{id}/` с `Authorization: Token <token>`.
-Отдельного mock-клиента, проверки `is_mock` и ограничений на имя сервера/порт нет.
-HTTP-клиент создаётся в одном месте, которое используют worker и проверка связи.
-
-Worker сначала дополняет существующую политику CVE и проверяет сохранение условий.
-Затем выполняет два способа поиска для каждой CVE:
-
-1. Готовые связи CodeScoring через `/api/vulnerabilities/vulnerable_dependencies/?search=<CVE>`.
-   Читает все страницы и проверяет точное совпадение `vulnerability.code`.
-2. Собственное сопоставление по трём источникам: CVE.org/CNA, GitHub Advisory Database
-   и OSV. По структурированным данным определяет пакет и затронутые версии,
-   строит PURL установленной версии и ищет её проекты в CodeScoring.
-
-В GitHub используется `GET /advisories?cve_id=<CVE>&type=reviewed`. В OSV —
-`GET /v1/vulns/<ID>` по CVE и известным GHSA ID из GitHub или ссылок CNA.
-Отсутствие записи по номеру CVE само по себе не означает отсутствие записи OSV.
-Список всех возможных aliases не гарантируется: если нигде нет связи CVE с GHSA,
-запись OSV под другим ID может остаться недоступной до появления этой связи.
-
-Результаты сохраняются отдельно для каждой CVE и источника в `discovery`.
-Совпадения объединяются по компоненту, проекту и версии проекта; сохраняются
-источники, файлы и свидетельства. OSV агрегирует в том числе GitHub и CVE:
-несколько источников не означают независимое подтверждение одних и тех же сведений.
-Текст описания не используется для угадывания PURL.
-
-Ошибки или нехватка сведений одного источника не прерывают остальные. Статус
-источника `error` отличается от `not_found`; при временной ошибке предыдущие его
-совпадения сохраняются как устаревшие (`stale`). Успешный новый ответ заменяет
-сведения этого источника, поэтому отозванные или исправленные данные могут исчезнуть.
-
-В ответе `lookup_status`:
-
-- `confirmed` — найдены совпадения, нет ошибок или неразрешённых условий источников;
-- `partial` — есть совпадения, но сведения неполны или один из источников недоступен;
-- `unconfirmed` — подтверждённых совпадений с проектами пока нет;
-- `pending` — поиск ещё не дал первого результата.
-
-`confirmed` означает сопоставление пакета и проекта по доступным данным, а не
-доказанную эксплуатацию. Пустой результат не доказывает безопасность.
-При `partial`/`unconfirmed` worker оставляет готовый результат доступным и назначает
-повторный поиск. Ошибка источников не задерживает добавление CVE в политику.
-После `confirmed` регулярного пересканирования этой CVE нет.
-Подробнее — [описание интеграции](docs/integration.md).
-
-Заявка закрепляется за worker отдельным Redis-замком `cve:request:<UUID>:lock`.
-Второй замок `cve:policy:<ID>:lock` сериализует наши обновления одной политики.
-Захват атомарный (`SET NX PX`), у каждой попытки уникальный токен владельца.
-Оба замка имеют TTL 180 секунд и продлеваются каждые 60 секунд. Если продление
-не удалось или владение потеряно, задача останавливается; заявка остаётся для повтора.
-После падения процесса замки освобождаются по TTL, контрольные результаты сохраняются.
-
-Все изменения worker в Redis, включая завершение, обновление графика и удаление
-из pending, выполняются Lua-скриптами: проверка обоих токенов и запись атомарны.
-Старый worker после потери замка не может перезаписать результат нового или снять
-его блокировку. Планировщик пропускает занятые и уже поставленные в pending заявки,
-сохраняя их контрольные результаты. Чтение через GET остаётся доступным.
-
-Для текущего небольшого потока замок политики держится всю обработку заявки:
-заявки одной политики выполняются последовательно. Поиск ограничен 120 секундами,
-отправка политики — 30 секундами. Перед чтением политики и перед PATCH проверяется
-владение обоими замками. HTTP-запрос, уже принятый CodeScoring, гарантированно
-отменить нельзя; блокировка Redis не является транзакцией с CodeScoring и не защищает
-от параллельного редактирования через UI или другие интеграции. Все наши worker
-должны использовать один Redis/Valkey primary и общую базу. Failover с потерей
-состояния Redis требует отдельных инфраструктурных гарантий.
-Пауза между проходами очереди — `WORKER_POLL_INTERVAL`, по умолчанию 5 секунд.
-
-### Настройки
-
-Значения из `.env.example` (CodeScoring — локальный mock, источник CVE — публичный):
+Замени содержимое `.env` на:
 
 ```dotenv
+REDIS_URL=redis://redis:6379/0
 CODESCORING_URL=http://mock-codescoring:8081
 CODESCORING_TOKEN=test-token
 CODESCORING_POLICY_ID=1
 CODESCORING_CVE_LIST_PATH=/children/0/value/items
-WORKER_POLL_INTERVAL=5
-CVE_RECORD_URL=https://cveawg.mitre.org
-GITHUB_ADVISORY_URL=https://api.github.com
-GITHUB_TOKEN=
-OSV_URL=https://api.osv.dev
-CVE_RECHECK_INTERVAL=3600
-```
-
-`CVE_RECORD_URL` — origin источника первичных записей CVE без `/api/` в конце.
-В `.env.example` и Compose сразу указан `https://cveawg.mitre.org`. При необходимости
-можно указать совместимое внутреннее зеркало. Существующий `.env` не меняется автоматически.
-Во внешние источники отправляются только CVE и известные GHSA ID, без названий
-ваших проектов, установленных пакетов и токена CodeScoring. `GITHUB_TOKEN` —
-необязательный отдельный токен GitHub для его лимитов API; он не передаётся в OSV
-или CVE.org. `CVE_RECHECK_INTERVAL` задаётся в секундах, от значения больше нуля
-до 2592000 (30 дней). Отложенные проверки не имеют ограничения числа попыток.
-
-`CODESCORING_CVE_LIST_PATH` — путь в формате JSON Pointer **внутри `conditions`**
-к уже существующему массиву строк. Для полученной пользователем политики №3:
-
-```json
-{
-  "children": [
-    {
-      "value": {
-        "name": "",
-        "items": ["CVE-2021-44228", "CVE-2024-3094"]
-      },
-      "operator": "contains",
-      "parameter": "vulnerability_id_list"
-    }
-  ],
-  "connector": "and"
-}
-```
-
-Путь `/children/0/value/items` означает `conditions["children"][0]["value"]["items"]`.
-В этом подтверждённом примере `is in list` представлен оператором `contains`,
-параметр — `vulnerability_id_list`. Клиент дополняет только `items`, сохраняя `name`,
-оператор, параметр, логический соединитель и остальные условия.
-Если нужное условие находится не первым, путь необходимо указать для его позиции.
-Синтаксис JSON Pointer описан в [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901).
-
-Клиент не создаёт условия и не включает политику. Если путь отсутствует или
-значение не является массивом строк, PATCH не отправляется, заявка сохраняется.
-Один путь относится к одному выбранному списку: условия в других группах
-автоматически не выбираются и не изменяются.
-
-### Локальная проверка
-
-Для полностью локальной проверки задайте все три источника на mock в отдельном
-тестовом `.env` перед запуском:
-
-```dotenv
+CELERY_RETRY_INTERVAL=5
+CELERY_BEAT_INTERVAL=5
 CVE_RECORD_URL=http://mock-codescoring:8081
 GITHUB_ADVISORY_URL=http://mock-codescoring:8081
-OSV_URL=http://mock-codescoring:8081
 GITHUB_TOKEN=
-CVE_RECHECK_INTERVAL=60
+OSV_URL=http://mock-codescoring:8081
+CVE_RECHECK_INTERVAL=3600
+DEFECTDOJO_ENABLED=true
+DEFECTDOJO_URL=http://mock-defectdojo:8083
+DEFECTDOJO_TOKEN=dojo-test-token
+DEFECTDOJO_RETRY_INTERVAL=5
+DEFECTDOJO_PRIORITY_DOMAINS=goldapple.ru,goldapple.by,goldapple.kz,goldapple.ae,goldapple.sa,goldapple.qa
 ```
+
+Все источники настроены на локальные моки. Токены выше тестовые; основной `.env`
+для этих команд не используется. Данные моков синтетические
+
+## 2. Поднять стенд
+
+Команда одинакова для macOS/Linux и Windows:
 
 ```bash
-docker compose --profile mock up --build -d --wait
-curl -sS -i http://127.0.0.1:8000/cves \
-  -H 'Content-Type: application/json' \
-  -d '{"cves":["CVE-2021-44228","CVE-2022-22965"]}'
+docker compose --env-file .env.local --profile mock --profile dojo-mock up -d --build --force-recreate --wait
 ```
 
-Через несколько секунд:
+Запустятся шесть контейнеров: API, Redis, Celery worker, Celery Beat, мок CodeScoring и мок ДД
+
+Посмотреть состояние:
 
 ```bash
-curl -sS http://127.0.0.1:8081/api/policies/1/ \
-  -H 'Authorization: Token test-token'
-docker compose logs --tail=50 worker
-docker compose exec redis redis-cli SMEMBERS cve:pending
+docker compose --env-file .env.local --profile mock --profile dojo-mock ps
 ```
 
-Профиль `mock` включает тестовый HTTP-сервер и тот же worker. Сам профиль не меняет
-адреса источников: для полностью локальной проверки они задаются выше. Параметры
-из окружения или `.env` имеют приоритет над значениями Compose по умолчанию.
-Обычный запуск без профиля поднимает API и Redis, сохраняет заявки, но не обрабатывает их.
-Обработчик CVE `worker` запускается только с профилем `worker` или `mock`.
-Чтобы рассмотреть запись до отправки, остановите worker через `docker compose stop worker`,
-после проверки включите через `docker compose --profile mock up -d worker`.
+Swagger нашего сервиса: [http://localhost:8000/docs](http://localhost:8000/docs)
 
-Тестовые пакеты, проекты, результаты поиска и первичные CVE-записи загружаются
-из `dev/discovery.json`. Это синтетические данные для проверки формата и алгоритма,
-а не реальные записи CNA. Для проверки второго пути без совпадений первого можно
-отправить тестовую `CVE-2026-1234567`. `CVE-2099-1111111` находится через GitHub и OSV
-(через GHSA alias), `CVE-2099-2222222` — только OSV. `CVE-2099-9999999` остаётся
-`unconfirmed` с заполненным `next_check_at`. Все эти сценарии используют синтетические данные.
+## 3. Отправить CVE и получить результат
 
-Тестовый сервер загружает начальную политику из `dev/policy.json` и сохраняет
-изменения в памяти. После перезапуска состояние возвращается к файлу.
-Формат файла основан на реальном GET политики №3 `cve-test`, присланном пользователем.
-Для совместимости с локальными настройками в копии оставлен ID 1; остальные поля
-скопированы из ответа, включая `is_active=false` и `is_blocks_build=false`.
-Тестовая политика остаётся неактивной и неблокирующей после обработки заявок.
-Swagger тестового сервера: http://127.0.0.1:8081/docs.
+### macOS/Linux
 
-### Подключение другого сервера
-
-Для полученной политики №3 параметры выбора политики такие:
-
-```dotenv
-CODESCORING_POLICY_ID=3
-CODESCORING_CVE_LIST_PATH=/children/0/value/items
-```
-
-Это настройки для будущего подключения, а не указание запускать его сейчас.
-Все текущие проверки выполняются локально с ID 1 и тестовым токеном.
-При отдельном подключении также потребуются URL и токен. Существующий `.env`
-автоматически не перезаписывается.
-Базовый URL должен иметь вид `https://codescoring.example.org`, без `/api/` в конце.
-Проверка TLS включена; редиректы и proxy из окружения отключены.
-Политика должна быть заранее настроена на нужные проекты/репозитории, этапы
-и блокировку. Сервис обновляет только выбранный список, не включает блокировку сам.
+Отправить список:
 
 ```bash
-docker compose --profile worker up --build -d --wait
+curl "http://localhost:8000/cves" -H "Content-Type: application/json" -d '{"cves":["CVE-2026-40894","CVE-2026-1234567","CVE-2099-9999999"]}'
 ```
 
-Профиль `worker` включает тот же worker без тестового сервера. В Compose нет
-отдельной реализации обработки для настоящего сервера.
-
-Проверка чтения политики без изменения данных:
+Получить результат с читаемым JSON. Замени `ID_ИЗ_ОТВЕТА` на полученный `request_id`:
 
 ```bash
-.venv/bin/python -m service.check_codescoring
+curl "http://localhost:8000/cves/ID_ИЗ_ОТВЕТА" | docker compose --env-file .env.local exec -T cve-service python -m json.tool
 ```
 
-Команда требует `CODESCORING_URL`, `CODESCORING_TOKEN`, `CODESCORING_POLICY_ID`
-в окружении процесса; `.env` при прямом запуске Python автоматически не читается.
-Она выполняет только GET, не обращается к Redis и не выводит токен.
-Успех подтверждает чтение политики, но не право её менять и не работу блокировки.
+Посмотреть политику CodeScoring:
 
-## Подтверждённая документация и границы проверки
+```bash
+curl "http://localhost:8081/api/policies/1/" -H "Authorization: Token test-token" | docker compose --env-file .env.local exec -T cve-service python -m json.tool
+```
 
-Проверено по открытым официальным материалам 11 декабря 2026 года:
+### Windows PowerShell
 
-- [Работа с API](https://docs.codescoring.ru/user-guide/general/api): аутентификация
-  `Authorization: Token <YOUR_TOKEN>`, Swagger по `/api/swagger`, создание политики
-  через `/api/policies/`. Пример `conditions` содержит только `additionalProp1`.
-- [Настройка политик](https://docs.codescoring.ru/user-guide/general/policies):
-  поддерживаются ID уязвимости, списковые значения ID и группы И/ИЛИ.
-  Точная JSON-структура списка CVE в этих материалах не описана; для нашего примера
-  она установлена из фактического GET политики №3.
-- [Changelog 2026.43.0](https://docs.codescoring.ru/changelog/on-premise-changelog):
-  при создании политики требуется `product_module` (`sca` или `osa`), для OSA
-  также нужен непустой `osa_components`. Наш сервис не создаёт политики.
+Отправить список:
 
-GET/PATCH `/api/policies/{id}/` и поле ответа `pk` также присутствуют в ранее
-предоставленном Swagger (`policies.txt`). Он не описывает внутренний формат условия.
+```powershell
+curl.exe --% http://localhost:8000/cves -H "Content-Type: application/json" -d "{\"cves\":[\"CVE-2026-40894\",\"CVE-2026-1234567\",\"CVE-2099-9999999\"]}"
+```
 
-Архитектура отправки единая. `dev/policy.json` теперь воспроизводит структуру
-фактической политики №3 с локальным ID 1.
-GET настоящего сервера подтвердил представление списка CVE. PATCH и вся цепочка
-приём → Redis → worker → политика проверяются на локальном HTTP-сервере.
-Тестовый сервер сохраняет JSON, но не воспроизводит весь механизм проверки
-компонентов CodeScoring. Запись через PATCH в настоящий сервер и реальная
-блокировка компонентов пока не проверялись. Сервер организации из ноутбука
-не вызывается.
+Получить результат. Замени `ID_ИЗ_ОТВЕТА` на полученный `request_id`:
 
-## Документация
+```powershell
+curl.exe "http://localhost:8000/cves/ID_ИЗ_ОТВЕТА" | ConvertFrom-Json | ConvertTo-Json -Depth 100
+```
 
-- [pip: формат requirements.txt](https://pip.pypa.io/en/stable/reference/requirements-file-format/)
-- [FastAPI: APIRouter и структура приложения](https://fastapi.tiangolo.com/tutorial/bigger-applications/)
-- [Docker Compose: начало работы](https://docs.docker.com/compose/gettingstarted/)
+Посмотреть политику CodeScoring:
 
-- [FastAPI: тело запроса](https://fastapi.tiangolo.com/tutorial/body/)
-- [Pydantic: ограничения строк](https://docs.pydantic.dev/latest/api/standard_library_types/#strings)
-- [CVE: формат идентификатора](https://www.cve.org/Resources/Media/Archives/OldWebsite/cve/identifiers/syntaxchange.html)
+```powershell
+curl.exe "http://localhost:8081/api/policies/1/" -H "Authorization: Token test-token" | ConvertFrom-Json | ConvertTo-Json -Depth 100
+```
 
-- [redis-py: асинхронный клиент и транзакции](https://redis.readthedocs.io/en/stable/examples/asyncio_examples.html)
-- [FastAPI: жизненный цикл приложения](https://fastapi.tiangolo.com/advanced/lifespan/)
-- [Redis: сохранение данных](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+### Что должно получиться
 
-- [HTTPX: асинхронный клиент](https://www.python-httpx.org/async/)
-- [redis-py: замки](https://redis.readthedocs.io/en/stable/lock.html)
+Первый запрос вернёт `message: "accepted"` и `request_id`
+Запрос чтения можно повторять. Дождись:
 
-## DefectDojo
+- `status: "ready"`;
+- `policy_status: "updated"`;
+- `defectdojo.status: "checked"`.
 
-По умолчанию `DEFECTDOJO_ENABLED=false`. После включения тот же worker читает Product
-с точным именем проекта CodeScoring, его дополнительные поля и конечные точки.
-Два равноправных признака через ИЛИ повышают приоритет до `high`: `EXTERNAL=TRUE`
-либо совпадение `host` с доменом из `DEFECTDOJO_PRIORITY_DOMAINS` или его поддоменом.
-Регионы из `DEPLOYED_REGIONS` передаются как контекст, причины — в `alert_priority_reasons`.
-Остальные алерты сохраняют `normal`. Карточки и другие объекты в ДД не создаются.
-Состояние проверки доступно в `GET /cves/{request_id}` в поле `defectdojo`, приоритет —
-в `alert.cves[].matches[].alert_priority`. `alert.cves[].severity` содержит критичность CVE
-из источника. У совпадения в `defectdojo` есть ссылка на Product, состояние проверки
-и домены с количеством конечных точек вместо длинных повторяющихся списков маршрутов.
-Сам мессенджер сервис не вызывает.
+В `alert.cves`:
 
-Настройки, обработка ошибок и полностью локальные тесты описаны в
-[docs/defectdojo.md](docs/defectdojo.md).
+| CVE | Ожидаемый результат |
+|---|---|
+| `CVE-2026-40894` | `example/orders-api`, компонент `opentelemetry.api@1.9.0`, `severity: "medium"`, `alert_priority: "high"` |
+| `CVE-2026-1234567` | `example/reports-api`, компонент `requests@2.31.0`, `alert_priority: "normal"` |
+| `CVE-2099-9999999` | `matches: []`, `lookup_status: "unconfirmed"` |
+
+Общий `lookup_status: "partial"` для этого списка ожидаем: по третьей CVE сведений нет
+В `conditions.children[0].value.items` политики должны появиться все три отправленные CVE,
+а исходные CVE остаться. У тестовой политики `is_active: false` и `is_blocks_build: false`:
+этот прогон проверяет обновление списка
+
+## 4. Посмотреть данные ДД
+
+У мока нет интерфейса настоящего DefectDojo. Данные доступны через API
+
+macOS/Linux:
+
+```bash
+curl "http://localhost:8083/api/v2/products/?name_exact=example/orders-api" -H "Authorization: Token dojo-test-token" | docker compose --env-file .env.local exec -T cve-service python -m json.tool
+curl "http://localhost:8083/api/v2/endpoints/?product=100" -H "Authorization: Token dojo-test-token" | docker compose --env-file .env.local exec -T cve-service python -m json.tool
+```
+
+Windows PowerShell:
+
+```powershell
+curl.exe "http://localhost:8083/api/v2/products/?name_exact=example/orders-api" -H "Authorization: Token dojo-test-token" | ConvertFrom-Json | ConvertTo-Json -Depth 100
+curl.exe "http://localhost:8083/api/v2/endpoints/?product=100" -H "Authorization: Token dojo-test-token" | ConvertFrom-Json | ConvertTo-Json -Depth 100
+```
+
+У `example/orders-api` поле `EXTERNAL=FALSE`, но есть домены `api.goldapple.ru`
+и `plaid-orders.goldapple.kz`. Они дают повышенный приоритет алерту этого проекта
+
+## 5. Посмотреть заявку в Redis и логи
+
+Выполни команды из папки проекта, подставив свой ID:
+
+```bash
+docker compose --env-file .env.local exec -T redis redis-cli HGET cve:request:ID_ИЗ_ОТВЕТА status
+docker compose --env-file .env.local logs --tail=100 worker beat cve-service
+```
+
+Первая команда должна показать `ready` после завершения обработки
+Если результат долго не готов, логи покажут этап и ошибку
+
+## 6. Проверить обработку после остановки worker
+
+Останови worker:
+
+```bash
+docker compose --env-file .env.local stop worker
+```
+
+Отправь новый список командой из шага 3. API вернёт `accepted` с новым ID;
+при чтении этой заявки будет `status: "pending"`
+
+Запусти worker снова:
+
+```bash
+docker compose --env-file .env.local --profile mock --profile dojo-mock up -d worker beat
+```
+
+Повторяй чтение нового ID до `ready` и `defectdojo.status: "checked"`
+
+## 7. Остановить или сбросить стенд
+
+Остановить контейнеры, сохранив заявки Redis:
+
+```bash
+docker compose --env-file .env.local --profile mock --profile dojo-mock down
+```
+
+Полный сброс тестовых данных. Команда удалит Redis-volume этого Compose-проекта
+со всеми сохранёнными заявками:
+
+```bash
+docker compose --env-file .env.local --profile mock --profile dojo-mock down --volumes
+```

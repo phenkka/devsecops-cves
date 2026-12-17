@@ -67,6 +67,14 @@ def format_match(finding: dict) -> AlertMatch:
     )
 
 
+def _project_check_status(project, enrichment, revision):
+    if project.status != "skipped" and (
+        enrichment.revision != revision or (project.stale and enrichment.status == "pending")
+    ):
+        return "pending"
+    return project.status
+
+
 def format_request_result(result: RequestResult) -> CveRequestResult:
     enrichment = result.defectdojo
     base_url = defectdojo_origin(enrichment.base_url if enrichment else None)
@@ -86,14 +94,13 @@ def format_request_result(result: RequestResult) -> CveRequestResult:
                 match.external = project.external
                 match.deployed_regions = project.deployed_regions
                 previous_revision = enrichment.revision != result.revision
-                pending = project.status != "skipped" and (
-                    previous_revision or (project.stale and enrichment.status == "pending")
-                )
+                check_status = _project_check_status(project, enrichment, result.revision)
+                pending = check_status == "pending"
                 domains = endpoint_domains(project, base_url)
                 match.defectdojo = ProjectDefectDojoResult(
                     product_id=project.product_id,
                     product_url=f"{base_url}/product/{project.product_id}" if base_url and project.product_id else None,
-                    check_status="pending" if pending else project.status,
+                    check_status=check_status,
                     checked_at=project.checked_at,
                     using_previous_result=project.stale or previous_revision,
                     metadata_status=project.metadata_status,
@@ -115,12 +122,7 @@ def format_request_result(result: RequestResult) -> CveRequestResult:
             (finding["project"]["pk"], finding["project"]["name"])
             for row in result.alert.cves for finding in row.matches
         }) if result.alert else len(projects)
-        states = [
-            "pending" if row.status != "skipped" and (
-                enrichment.revision != result.revision or (row.stale and enrichment.status == "pending")
-            )
-            else row.status for row in enrichment.projects
-        ]
+        states = [_project_check_status(row, enrichment, result.revision) for row in enrichment.projects]
         summary = DefectDojoSummary(
             status=enrichment.status, project_count=project_count,
             pending_project_count=project_count - len(states) + states.count("pending"),

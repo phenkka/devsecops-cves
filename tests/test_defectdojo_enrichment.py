@@ -14,7 +14,7 @@ from service.codescoring import CodeScoringClient
 from service.defectdojo import DefectDojoClient
 from service.funcs.utils.advisories import AdvisoryClients
 from service.funcs.utils.cve_records import CveRecordClient
-from service.funcs.worker import process_request
+from service.funcs.process_cves import process_request
 from service.funcs.enrich_defectdojo import enrich_request
 from service.funcs.prepare_alert import format_request_result
 from service.funcs.utils.domains import DEFAULT_PRIORITY_DOMAINS, priority_domains
@@ -401,14 +401,14 @@ def test_domain_rule_change_resumes_each_project_after_interrupted_checkpoint(do
 
 
 @pytest.mark.parametrize("external,domain,expected,reasons", [
-    ("TRUE", False, "high", ["external"]),
-    ("TRUE", True, "high", ["external", "endpoint_domain"]),
+    ("TRUE", False, "normal", []),
+    ("TRUE", True, "high", ["endpoint_domain"]),
     ("FALSE", True, "high", ["endpoint_domain"]),
     ("FALSE", False, "normal", []),
     (None, True, "high", ["endpoint_domain"]),
     (None, False, "normal", []),
 ])
-def test_external_and_endpoint_domain_are_equal_independent_signals(dojo_case, external, domain, expected, reasons):
+def test_endpoint_domain_sets_priority_after_metadata_read(dojo_case, external, domain, expected, reasons):
     async def scenario():
         async with dojo_case() as case:
             metadata = [{"name": "DEPLOYED_REGIONS", "value": "RU,BY,KZ"}, {"name": "INTERNAL", "value": "TRUE"}]
@@ -430,7 +430,88 @@ def test_external_and_endpoint_domain_are_equal_independent_signals(dojo_case, e
     asyncio.run(scenario())
 
 
-def test_external_positive_survives_endpoint_read_failure_with_retry(dojo_case):
+@pytest.mark.parametrize("regions,expected_hosts", [
+    ("RU", {"api.goldapple.ru"}),
+    ("KZ", {"plaid-orders.goldapple.kz"}),
+    ("AE,SA,QA", set()),
+    ("RU,CN", {"api.goldapple.ru"}),
+    ("CN", {"api.goldapple.ru", "plaid-orders.goldapple.kz"}),
+    ("", {"api.goldapple.ru", "plaid-orders.goldapple.kz"}),
+    (None, {"api.goldapple.ru", "plaid-orders.goldapple.kz"}),
+])
+def test_metadata_regions_limit_endpoint_matching_or_use_defaults(dojo_case, regions, expected_hosts):
+    async def scenario():
+        async with dojo_case() as case:
+            metadata = [{"name": "EXTERNAL", "value": "TRUE"}]
+            if regions is not None:
+                metadata.append({"name": "DEPLOYED_REGIONS", "value": regions})
+            case.dd.state.products[100]["product_meta"] = metadata
+            key = await case.enqueue(["CVE-2026-40894"])
+            assert await enrich_request(case.redis, case.client, key)
+            result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
+            match = result.alert.cves[0].matches[0]
+            assert {row.host for row in match.defectdojo.matching_domains} == expected_hosts
+            assert match.alert_priority == ("high" if expected_hosts else "normal")
+            assert match.external is True
+            assert [path for _, path, _ in case.dd.state.requests] == [
+                "/api/v2/products/", "/api/v2/endpoints/",
+            ]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("metadata", [None, []])
+def test_optional_metadata_uses_default_regions_and_completes(dojo_case, metadata):
+    async def scenario():
+        async with dojo_case() as case:
+            case.dd.state.products[100]["product_meta"] = metadata
+            key = await case.enqueue(["CVE-2026-40894"])
+            assert await enrich_request(case.redis, case.client, key)
+            result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
+            match = result.alert.cves[0].matches[0]
+            assert match.alert_priority == "high" and match.external is None
+            assert match.deployed_regions == [] and match.defectdojo.metadata_status == "checked"
+            assert match.defectdojo.matching_endpoint_count == 2
+            assert result.defectdojo.next_retry_at is None
+    asyncio.run(scenario())
+
+
+def test_invalid_regions_use_defaults_and_retain_metadata_error(dojo_case):
+    async def scenario():
+        async with dojo_case() as case:
+            case.dd.state.products[100]["product_meta"] = [{"name": "DEPLOYED_REGIONS", "value": "invalid"}]
+            key = await case.enqueue(["CVE-2026-40894"])
+            assert not await enrich_request(case.redis, case.client, key)
+            result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
+            match = result.alert.cves[0].matches[0]
+            assert match.alert_priority == "high" and match.defectdojo.matching_endpoint_count == 2
+            assert match.defectdojo.metadata_status == "error" and result.defectdojo.next_retry_at
+    asyncio.run(scenario())
+
+
+def test_changed_regions_exclude_previous_endpoints_during_refresh_failure(dojo_case):
+    async def scenario():
+        async with dojo_case() as case:
+            case.dd.state.products[100]["product_meta"] = [{"name": "DEPLOYED_REGIONS", "value": "RU"}]
+            key = await case.enqueue(["CVE-2026-40894"])
+            assert await enrich_request(case.redis, case.client, key)
+            saved = json.loads(await case.redis.hget(key, "defectdojo_endpoints"))
+            saved["projects"][0]["revision"] = 0
+            await case.redis.hset(key, "defectdojo_endpoints", json.dumps(saved))
+            case.dd.state.products[100]["product_meta"] = [{"name": "DEPLOYED_REGIONS", "value": "KZ"}]
+            async def fail(request):
+                if request.url.path == "/api/v2/endpoints/":
+                    raise httpx.ReadTimeout("synthetic endpoint failure", request=request)
+            case.client.http.event_hooks["request"] = [fail]
+            assert not await enrich_request(case.redis, case.client, key)
+            result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
+            match = result.alert.cves[0].matches[0]
+            assert match.deployed_regions == ["KZ"] and match.alert_priority == "normal"
+            assert match.defectdojo.matching_domains == [] and match.defectdojo.endpoints_status == "error"
+            assert result.defectdojo.next_retry_at
+    asyncio.run(scenario())
+
+
+def test_external_field_is_retained_during_endpoint_read_failure_with_retry(dojo_case):
     async def fail(request):
         if request.url.path == "/api/v2/endpoints/":
             raise httpx.ReadTimeout("synthetic endpoint failure", request=request)
@@ -440,7 +521,9 @@ def test_external_positive_survives_endpoint_read_failure_with_retry(dojo_case):
             key = await case.enqueue(["CVE-2026-40894"])
             assert not await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.alert.cves[0].matches[0].alert_priority == "high" and result.alert.cves[0].matches[0].alert_priority_reasons == ["external"]
+            match = result.alert.cves[0].matches[0]
+            assert match.alert_priority == "normal" and match.alert_priority_reasons == []
+            assert match.external is True
             context = result.alert.cves[0].matches[0].defectdojo
             assert context.metadata_status == "checked" and context.endpoints_status == "error"
             assert result.defectdojo.next_retry_at and await case.redis.zscore(case.queue, key) is not None
@@ -464,7 +547,7 @@ def test_domain_positive_survives_invalid_external_metadata_with_retry(dojo_case
 def test_invalid_metadata_and_no_domain_leave_the_ordinary_alert_available(dojo_case):
     async def scenario():
         async with dojo_case() as case:
-            case.dd.state.products[100].pop("product_meta")
+            case.dd.state.products[100]["product_meta"] = {}
             case.dd.state.endpoints = {}
             key = await case.enqueue(["CVE-2026-40894"])
             assert not await enrich_request(case.redis, case.client, key)
@@ -474,17 +557,19 @@ def test_invalid_metadata_and_no_domain_leave_the_ordinary_alert_available(dojo_
     asyncio.run(scenario())
 
 
-def test_previous_domain_only_cache_is_refreshed_for_the_new_priority_rule(dojo_case):
+def test_previous_priority_rule_cache_is_refreshed(dojo_case):
     async def scenario():
         async with dojo_case() as case:
             key = await case.enqueue(["CVE-2026-40894"])
             assert await enrich_request(case.redis, case.client, key)
             saved = json.loads(await case.redis.hget(key, "defectdojo_endpoints"))
-            saved["projects"][0].pop("priority_rule")
+            saved["projects"][0]["priority_rule"] = "external_or_domain_v1"
             await case.redis.hset(key, "defectdojo_endpoints", json.dumps(saved))
             case.dd.state.products[100]["product_meta"] = [{"name": "EXTERNAL", "value": "TRUE"}]
             case.dd.state.endpoints = {}
             assert await enrich_request(case.redis, case.client, key)
             result = format_request_result(await get_cve_request(case.redis, key.split(":")[-1]))
-            assert result.alert.cves[0].matches[0].alert_priority_reasons == ["external"]
+            match = result.alert.cves[0].matches[0]
+            assert match.external is True and match.alert_priority == "normal"
+            assert match.alert_priority_reasons == []
     asyncio.run(scenario())

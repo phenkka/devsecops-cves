@@ -23,7 +23,7 @@ def test_external_true_is_not_cancelled_by_internal_true():
     assert result["external"] is True and result["issues"] == []
 
 
-def test_regions_are_context_codes_not_domain_suffix_guesses():
+def test_regions_are_normalized_and_deduplicated():
     result = product_metadata(record(regions=" ru, BY,kz,AE, SA,QA,ru "))
     assert result["deployed_regions"] == ["RU", "BY", "KZ", "AE", "SA", "QA"]
     assert result["external"] is None and result["issues"] == []
@@ -41,13 +41,20 @@ def test_conflicting_external_values_are_unknown_and_reported():
     assert product_metadata(record("TRUE", extra=[{"name": "external", "value": " true "}]))["external"] is True
 
 
-def test_invalid_region_does_not_hide_valid_external_positive_signal():
+def test_invalid_region_does_not_hide_valid_external_metadata():
     result = product_metadata(record("TRUE", "RU,https://example.test"))
     assert result["external"] is True and result["external_valid"]
     assert result["deployed_regions"] == ["RU"] and not result["regions_valid"] and result["issues"]
 
 
-@pytest.mark.parametrize("product", [{}, {"product_meta": None}, {"product_meta": {}},
+@pytest.mark.parametrize("product", [{}, {"product_meta": None}, {"product_meta": []}])
+def test_absent_optional_metadata_has_no_parsing_error(product):
+    result = product_metadata(product)
+    assert result["external"] is None and result["deployed_regions"] == []
+    assert result["external_valid"] and result["regions_valid"] and result["issues"] == []
+
+
+@pytest.mark.parametrize("product", [{"product_meta": {}},
                                       {"product_meta": [None]}, {"product_meta": [{"value": "TRUE"}]}])
 def test_invalid_metadata_is_not_a_confirmed_negative(product):
     result = product_metadata(product)

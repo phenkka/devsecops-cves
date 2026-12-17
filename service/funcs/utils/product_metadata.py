@@ -6,10 +6,12 @@ def product_metadata(product: dict) -> dict:
     valid = dict.fromkeys(fields, True)
     issues = []
     rows = product.get("product_meta")
+    if rows is None:
+        rows = []
     if not isinstance(rows, list):
         rows = []
         valid = dict.fromkeys(fields, False)
-        issues.append("Product product_meta is missing or is not an array")
+        issues.append("Product product_meta is not an array")
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("name"), str):
             valid = dict.fromkeys(fields, False)

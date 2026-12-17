@@ -4,7 +4,7 @@ import httpx
 import pytest
 from dev.mock_defectdojo import create_mock_app
 from service.defectdojo import DefectDojoClient, DefectDojoError, DefectDojoProductError, create_defectdojo_client
-from service.funcs.utils.domains import DEFAULT_PRIORITY_DOMAINS, matched_domain, priority_domains
+from service.funcs.utils.domains import DEFAULT_PRIORITY_DOMAINS, domains_for_regions, matched_domain, priority_domains
 
 
 @pytest.mark.parametrize("host,expected", [
@@ -21,6 +21,23 @@ from service.funcs.utils.domains import DEFAULT_PRIORITY_DOMAINS, matched_domain
 ])
 def test_domain_matching_is_exact_or_a_real_subdomain(host, expected):
     assert matched_domain(host, priority_domains(DEFAULT_PRIORITY_DOMAINS)) == expected
+
+
+@pytest.mark.parametrize("regions,expected", [
+    (["RU"], ("goldapple.ru",)),
+    (["ru", "KZ"], ("goldapple.ru", "goldapple.kz")),
+    (["AE", "SA"], ("goldapple.ae", "goldapple.sa")),
+    (["RU", "CN"], ("goldapple.ru",)),
+    ([], priority_domains(DEFAULT_PRIORITY_DOMAINS)),
+    (["CN"], priority_domains(DEFAULT_PRIORITY_DOMAINS)),
+])
+def test_project_regions_select_configured_domains_or_use_defaults(regions, expected):
+    assert domains_for_regions(priority_domains(DEFAULT_PRIORITY_DOMAINS), regions) == expected
+
+
+def test_project_regions_respect_custom_domain_configuration():
+    assert domains_for_regions(("goldapple.ru", "goldapple.cn"), ["CN"]) == ("goldapple.cn",)
+    assert domains_for_regions((), ["RU"]) == ()
 
 
 def test_configurable_domains_can_add_an_exact_plaid_root_without_guessing():
