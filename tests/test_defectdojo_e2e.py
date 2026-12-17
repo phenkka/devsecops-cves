@@ -1,4 +1,3 @@
-"""Opt-in real HTTP test; starts and removes its own, entirely local Compose stack."""
 import time
 
 import httpx
@@ -98,7 +97,6 @@ async def main():
         await redis.aclose()
 asyncio.run(main())
 """
-    # No Celery publication: exercise the durable pending record and the real Beat scheduler.
     request_id = stack.compose("exec", "-T", "cve-service", "python", "-c", program)
     with httpx.Client(timeout=5, trust_env=False) as http:
         def wait(previous_completed=None):

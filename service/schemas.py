@@ -109,6 +109,15 @@ class DefectDojoEnrichment(BaseModel):
     next_retry_at: datetime | None = None
 
 
+class MattermostDelivery(BaseModel):
+    status: Literal["pending", "waiting_data", "sent", "error"]
+    revision: int = Field(ge=1)
+    attempts: int = Field(default=0, ge=0)
+    sent_at: datetime | None = None
+    last_error: str | None = None
+    next_retry_at: datetime | None = None
+
+
 class RequestResult(BaseModel):
     request_id: UUID
     cves: list[CveId]
@@ -120,6 +129,7 @@ class RequestResult(BaseModel):
     failed_stage: Literal["discovery", "policy", "alert"] | None = None
     alert: AlertData | None = None
     defectdojo: DefectDojoEnrichment | None = None
+    mattermost: MattermostDelivery | None = None
     policy_status: Literal["pending", "updated"] = "pending"
     lookup_status: LookupStatus = "pending"
     next_check_at: datetime | None = None

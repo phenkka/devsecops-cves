@@ -2,13 +2,14 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 from redis.asyncio import Redis
-from service.schemas import AlertData, CveList, DefectDojoEnrichment, RequestResult, RequestStatus
+from service.schemas import AlertData, CveList, DefectDojoEnrichment, MattermostDelivery, RequestResult, RequestStatus
 from service.funcs.utils.leases import LeaseLost, RedisLease
 
 
 PENDING_REQUESTS_KEY = "cve:pending"
 RECHECK_REQUESTS_KEY = "cve:recheck"
 DEFECTDOJO_PENDING_KEY = "cve:defectdojo:pending"
+MATTERMOST_PENDING_KEY = "cve:mattermost:pending"
 
 REQUEUE_DUE_SCRIPT = """
 local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 100)
@@ -50,12 +51,16 @@ else
 end
 redis.call('SREM', KEYS[4], KEYS[3])
 """
-COMPLETE_REQUEST_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + COMPLETE_REQUEST_BODY + "return 1"
-COMPLETE_WITH_DEFECTDOJO_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + COMPLETE_REQUEST_BODY + """
-redis.call('ZADD', KEYS[6], ARGV[5], KEYS[3])
+COMPLETE_REQUEST_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + COMPLETE_REQUEST_BODY + """
+if ARGV[5] and ARGV[5] ~= '' then
+    redis.call('ZADD', KEYS[6], ARGV[5], KEYS[3])
+end
+if ARGV[6] and ARGV[6] ~= '' then
+    redis.call('ZADD', KEYS[7], ARGV[6], KEYS[3])
+end
 return 1
 """
-FINISH_DEFECTDOJO_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + """
+FINISH_PENDING_SCRIPT = OWNERSHIP_GUARD + WRITE_FIELDS + """
 if ARGV[4] ~= '' then
     redis.call('ZADD', KEYS[6], ARGV[4], KEYS[3])
 else
@@ -63,7 +68,7 @@ else
 end
 return 1
 """
-ACK_MISSING_DEFECTDOJO_SCRIPT = OWNERSHIP_GUARD + """
+ACK_MISSING_PENDING_SCRIPT = OWNERSHIP_GUARD + """
 if redis.call('EXISTS', KEYS[3]) ~= 0 then return 0 end
 redis.call('ZREM', KEYS[6], KEYS[3])
 return 1
@@ -104,20 +109,31 @@ class RequestStore:
     async def update(self, fields: dict) -> None:
         await self._run(UPDATE_REQUEST_SCRIPT, json.dumps(fields, ensure_ascii=False))
 
-    async def complete(self, fields: dict, next_check: datetime | None, defectdojo_at: datetime | None = None) -> None:
+    async def complete(
+        self, fields: dict, next_check: datetime | None,
+        defectdojo_at: datetime | None = None, mattermost_at: datetime | None = None,
+    ) -> None:
         args = [json.dumps(fields, ensure_ascii=False), str(next_check.timestamp()) if next_check else ""]
-        if defectdojo_at is None:
-            await self._run(COMPLETE_REQUEST_SCRIPT, *args)
-        else:
-            await self._run(COMPLETE_WITH_DEFECTDOJO_SCRIPT, *args, str(defectdojo_at.timestamp()),
-                            extra_keys=(DEFECTDOJO_PENDING_KEY,))
+        extra_keys = ()
+        if defectdojo_at is not None or mattermost_at is not None:
+            args.extend([
+                str(defectdojo_at.timestamp()) if defectdojo_at else "",
+                str(mattermost_at.timestamp()) if mattermost_at else "",
+            ])
+            extra_keys = (DEFECTDOJO_PENDING_KEY, MATTERMOST_PENDING_KEY)
+        await self._run(COMPLETE_REQUEST_SCRIPT, *args, extra_keys=extra_keys)
 
     async def finish_defectdojo(self, fields: dict, retry_at: datetime | None, missing: bool = False) -> None:
+        await self.finish_pending(DEFECTDOJO_PENDING_KEY, fields, retry_at, missing)
+
+    async def finish_pending(
+        self, pending_key: str, fields: dict, retry_at: datetime | None, missing: bool = False,
+    ) -> None:
         if missing:
-            await self._run(ACK_MISSING_DEFECTDOJO_SCRIPT, extra_keys=(DEFECTDOJO_PENDING_KEY,))
+            await self._run(ACK_MISSING_PENDING_SCRIPT, extra_keys=(pending_key,))
         else:
-            await self._run(FINISH_DEFECTDOJO_SCRIPT, json.dumps(fields, ensure_ascii=False),
-                            str(retry_at.timestamp()) if retry_at else "", extra_keys=(DEFECTDOJO_PENDING_KEY,))
+            await self._run(FINISH_PENDING_SCRIPT, json.dumps(fields, ensure_ascii=False),
+                            str(retry_at.timestamp()) if retry_at else "", extra_keys=(pending_key,))
 
     async def acknowledge(self, missing: bool = False) -> None:
         await self._run(ACKNOWLEDGE_REQUEST_SCRIPT, "missing" if missing else "ready")
@@ -174,6 +190,7 @@ async def get_cve_request(client: Redis, request_id: str) -> RequestResult | Non
         failed_stage=fields.get("failed_stage") or None,
         alert=alert,
         defectdojo=DefectDojoEnrichment.model_validate_json(fields["defectdojo_endpoints"]) if fields.get("defectdojo_endpoints") else None,
+        mattermost=MattermostDelivery.model_validate_json(fields["mattermost"]) if fields.get("mattermost") else None,
         policy_status=fields.get("policy_status", "updated" if alert else "pending"),
         lookup_status=fields.get("lookup_status", "pending"),
         next_check_at=fields.get("next_check_at") or None,

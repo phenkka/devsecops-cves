@@ -6,7 +6,7 @@ import httpx
 from redis.asyncio import Redis
 from service.funcs.add_cves import add_cves
 from service.codescoring import CodeScoringClient, CodeScoringError
-from service.schemas import AlertData, CveList, RequestStatus
+from service.schemas import AlertData, CveList, MattermostDelivery, RequestStatus
 from service.storage import RequestStore
 from service.funcs.utils.leases import LeaseLost, hold_lease
 from service.funcs.utils.cve_records import CveRecordClient, CveRecordError
@@ -28,6 +28,7 @@ async def set_status(store: RequestStore, status: RequestStatus, **fields: str) 
 async def process_request(
     redis: Redis, codescoring: CodeScoringClient, key: str, records: CveRecordClient,
     advisories: AdvisoryClients, recheck_interval: float = 3600, defectdojo_enabled: bool = False,
+    mattermost_enabled: bool = False,
 ) -> bool:
     if not 0 < recheck_interval <= 2592000:
         raise ValueError("Recheck interval must be between 0 and 2592000 seconds")
@@ -39,7 +40,10 @@ async def process_request(
                 if policy is None:
                     return False
                 store = RequestStore(claim, policy, key)
-                return await process_claimed_request(redis, codescoring, key, records, advisories, recheck_interval, store, defectdojo_enabled)
+                return await process_claimed_request(
+                    redis, codescoring, key, records, advisories, recheck_interval, store,
+                    defectdojo_enabled, mattermost_enabled,
+                )
     except LeaseLost:
         logger.warning("Request %s retained: lease ownership was lost", key)
         return False
@@ -47,6 +51,7 @@ async def process_request(
 async def process_claimed_request(
     redis: Redis, codescoring: CodeScoringClient, key: str, records: CveRecordClient,
     advisories: AdvisoryClients, recheck_interval: float, store: RequestStore, defectdojo_enabled: bool = False,
+    mattermost_enabled: bool = False,
 ) -> bool:
     fields = await redis.hgetall(key)
     if not fields:
@@ -139,6 +144,7 @@ async def process_claimed_request(
     next_check = now + timedelta(seconds=recheck_interval) if needs_recheck else None
     enrichment_fields = {}
     defectdojo_at = None
+    mattermost_at = None
     if defectdojo_enabled:
         enrichment = json.loads(fields.get("defectdojo_endpoints") or "{}")
         if enrichment.get("revision") != revision:
@@ -147,6 +153,14 @@ async def process_claimed_request(
                 project["stale"] = True
             enrichment_fields["defectdojo_endpoints"] = json.dumps(enrichment, ensure_ascii=False)
             defectdojo_at = now
+    if mattermost_enabled:
+        delivery = MattermostDelivery.model_validate_json(fields["mattermost"]) if fields.get("mattermost") else None
+        if delivery is None or delivery.revision != revision:
+            delivery = MattermostDelivery(
+                status="pending", revision=revision, sent_at=delivery.sent_at if delivery else None,
+            )
+            enrichment_fields["mattermost"] = delivery.model_dump_json()
+            mattermost_at = now
     await store.complete({
         "status": RequestStatus.READY,
         "alert": alert.model_dump_json(),
@@ -160,6 +174,6 @@ async def process_claimed_request(
         "next_check_at": next_check.isoformat() if next_check else "",
         "recheck_requested": "0",
         **enrichment_fields,
-    }, next_check, defectdojo_at)
+    }, next_check, defectdojo_at, mattermost_at)
     logger.info("Request %s ready; alert data retained", key)
     return True

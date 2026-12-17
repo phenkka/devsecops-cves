@@ -1,4 +1,3 @@
-"""Opt-in bounded load/failure test against an isolated, entirely local Compose stack."""
 import asyncio
 from copy import deepcopy
 import json

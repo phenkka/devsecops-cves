@@ -9,7 +9,7 @@ class DefectDojoError(Exception):
     pass
 
 class DefectDojoProductError(DefectDojoError):
-    """A completed lookup found no unambiguous Product; do not retry this project."""
+    pass
 
 
 class DefectDojoClient:

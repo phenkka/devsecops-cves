@@ -11,6 +11,12 @@ from fastapi.testclient import TestClient
 from main import app
 
 
+@pytest.fixture(autouse=True)
+def isolated_webhook_configuration(monkeypatch):
+    monkeypatch.delenv("MATTERMOST_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("MATTERMOST_CHANNEL", raising=False)
+
+
 @pytest.fixture
 def redis_client(monkeypatch):
     monkeypatch.setattr("service.routes.receive.publish_cve_request", AsyncMock())
@@ -37,16 +43,20 @@ def client(redis_client):
 
 
 @pytest.fixture
-def dojo_stack(tmp_path):
+def dojo_stack(tmp_path, request):
     if os.getenv("CVE_TEST_DOCKER") != "1":
         pytest.skip("Set CVE_TEST_DOCKER=1 to run the isolated Docker integration test")
     if not shutil.which("docker"):
         pytest.fail("Docker with Compose is required")
     root = Path(__file__).resolve().parents[1]
     project = "cve-dojo-test-" + uuid4().hex[:12]
+    with_mattermost = bool(getattr(request, "param", False))
+    profiles = ["--profile", "mock", "--profile", "dojo-mock"]
+    if with_mattermost:
+        profiles.extend(["--profile", "mattermost-mock"])
     result = subprocess.run(
         ["docker", "compose", "--project-directory", str(root), "--env-file", str(root / ".env.example"),
-         "--profile", "mock", "--profile", "dojo-mock", "config", "--format", "json"],
+         *profiles, "config", "--format", "json"],
         capture_output=True, text=True, check=True, timeout=30,
     )
     config = json.loads(result.stdout)
@@ -59,10 +69,9 @@ def dojo_stack(tmp_path):
         service["ports"] = []
         if "healthcheck" in service:
             service["healthcheck"].update(interval="1s", start_period="1s", retries=30)
-        if name in {"cve-service", "mock-codescoring", "mock-defectdojo"}:
-            port = {"cve-service": 8000, "mock-codescoring": 8081, "mock-defectdojo": 8083}[name]
+        if name in {"cve-service", "mock-codescoring", "mock-defectdojo", "mock-mattermost"}:
+            port = {"cve-service": 8000, "mock-codescoring": 8081, "mock-defectdojo": 8083, "mock-mattermost": 8085}[name]
             service["ports"] = [{"target": port, "published": "0", "host_ip": "127.0.0.1", "protocol": "tcp"}]
-    # Add a third project with EXTERNAL metadata and no matching endpoint.
     discovery = json.loads((root / "dev" / "discovery.json").read_text())
     finding = json.loads(json.dumps(discovery["findings"][0]))
     finding["pk"] = 99999
@@ -88,6 +97,12 @@ def dojo_stack(tmp_path):
         "DEFECTDOJO_TOKEN": "dojo-test-token", "DEFECTDOJO_RETRY_INTERVAL": "1",
         "DEFECTDOJO_PRIORITY_DOMAINS": "goldapple.ru,goldapple.by,goldapple.kz,goldapple.ae,goldapple.sa,goldapple.qa",
     }
+    if with_mattermost:
+        worker["environment"].update(
+            MATTERMOST_WEBHOOK_URL="http://mock-mattermost:8085/hooks/test-hook",
+            MATTERMOST_CHANNEL="cve-alerts",
+            MATTERMOST_RETRY_INTERVAL="1",
+        )
     worker["depends_on"] = {name: {"condition": "service_healthy"}
                             for name in ["redis", "mock-codescoring", "mock-defectdojo"]}
     concurrency = int(os.getenv("CVE_TEST_WORKER_CONCURRENCY", "1"))
@@ -110,9 +125,10 @@ def dojo_stack(tmp_path):
         stack.api = "http://" + compose("port", "cve-service", "8000")
         stack.dd = "http://" + compose("port", "mock-defectdojo", "8083")
         stack.cs = "http://" + compose("port", "mock-codescoring", "8081")
+        if with_mattermost:
+            stack.mm = "http://" + compose("port", "mock-mattermost", "8085")
         yield stack
     except Exception:
-        # Only this generated stack contains fake tokens and synthetic package data.
         print(compose("logs", "--no-color", "--tail", "50"))
         raise
     finally:

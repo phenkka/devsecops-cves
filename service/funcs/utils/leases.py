@@ -60,6 +60,4 @@ async def hold_lease(redis: Redis, name: str, ttl: float = 180):
         try:
             await lease.lock.release()
         except RedisError:
-            # Token-checked release cannot delete a lock held by another worker.
-            # On Redis failure the TTL provides eventual recovery.
             logger.warning("Lease %s could not be released; relying on expiry", name)

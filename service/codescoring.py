@@ -77,8 +77,6 @@ class CodeScoringClient:
                     raise ValueError("Next page must advance by one")
             except (httpx.InvalidURL, ValueError) as exc:
                 raise CodeScoringError("Invalid next search page") from exc
-            # Only use the page number. Keep the original route and filters;
-            # never forward the token to an address from a response body.
             page += 1
 
     async def find_vulnerable_dependencies(self, cve: str) -> list[dict]:

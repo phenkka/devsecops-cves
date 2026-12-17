@@ -44,7 +44,6 @@ def test_same_client_merges_cves_without_losing_existing_conditions(url):
 
 def test_same_client_updates_nested_list_in_another_fixture():
     async def scenario():
-        # Synthetic structure to exercise JSON Pointer, not a claimed vendor schema.
         original = {"pk": 7, "conditions": {"groups": [{
             "values": ["CVE-2021-44228"], "other": {"keep": True},
         }], "unrelated": [1, 2]}}

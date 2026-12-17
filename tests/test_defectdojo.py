@@ -17,7 +17,7 @@ from service.funcs.utils.domains import DEFAULT_PRIORITY_DOMAINS, domains_for_re
     ("https://goldapple.ru", None), ("goldapple.ru:443", None), ("example.com/goldapple.ru", None),
     ("goldapple.ru@example.com", None), ("127.0.0.1", None), ("", None),
     ("goldapple.ru..", None), ("*.goldapple.ru", None), ("goldapple.ru%00", None),
-    ("goldаpple.ru", None),  # Cyrillic letter is not the configured Latin domain.
+    ("goldаpple.ru", None),
 ])
 def test_domain_matching_is_exact_or_a_real_subdomain(host, expected):
     assert matched_domain(host, priority_domains(DEFAULT_PRIORITY_DOMAINS)) == expected

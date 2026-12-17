@@ -215,3 +215,62 @@ def test_retry_marker_covers_actual_delay_and_allows_timely_recovery(monkeypatch
     with pytest.raises(Retry):
         tasks.process_cves.retry(countdown=300)
     assert update.call_args.args[-1] == 315
+
+
+def test_completed_pipeline_sends_mattermost_task_when_configured(redis, clients, monkeypatch):
+    monkeypatch.setenv("MATTERMOST_WEBHOOK_URL", "http://mattermost.test/hooks/test-hook")
+    process = AsyncMock(return_value=True)
+    monkeypatch.setattr(tasks, "process_request", process)
+    redis.zscore.side_effect = [None, 0]
+    send = MagicMock()
+    monkeypatch.setattr(tasks.notify_mattermost, "apply_async", send)
+    assert asyncio.run(tasks.run_cve_request(REQUEST_ID))
+    assert process.await_args.args[-1] is True
+    send.assert_called_once_with(args=[REQUEST_ID], task_id=ANY, retry=False)
+
+
+def test_mattermost_task_waits_until_scheduled_time(redis, monkeypatch):
+    redis.zscore.return_value = datetime.now(timezone.utc).timestamp() + 60
+    client = MagicMock()
+    monkeypatch.setattr(tasks, "create_mattermost_client", client)
+    delay = asyncio.run(tasks.run_mattermost_request(REQUEST_ID))
+    assert 58 < delay <= 60
+    client.assert_not_called()
+    redis.aclose.assert_awaited_once()
+
+
+def test_mattermost_task_closes_clients_after_delivery(redis, clients, monkeypatch):
+    monkeypatch.setattr(tasks, "create_mattermost_client", clients)
+    redis.zscore.side_effect = [0, None]
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(tasks, "send_mattermost", send)
+    assert asyncio.run(tasks.run_mattermost_request(REQUEST_ID)) is None
+    assert send.await_args.args[2] == KEY
+    redis.aclose.assert_awaited_once()
+
+
+def test_mattermost_celery_task_retries_requested_delay(monkeypatch):
+    monkeypatch.setattr(tasks, "run_mattermost_request", AsyncMock(return_value=60))
+    retry = MagicMock(side_effect=Retry("scheduled"))
+    monkeypatch.setattr(tasks.notify_mattermost, "retry", retry)
+    with pytest.raises(Retry):
+        tasks.notify_mattermost.run(REQUEST_ID)
+    retry.assert_called_once_with(countdown=60)
+
+
+def test_dispatch_recovers_scheduled_mattermost_notification(redis, monkeypatch):
+    @asynccontextmanager
+    async def claim(*args):
+        yield SimpleNamespace(ensure_owned=AsyncMock())
+    pending = MagicMock()
+    pending.__aiter__.return_value = []
+    redis.sscan_iter = MagicMock(return_value=pending)
+    redis.zrangebyscore = AsyncMock(return_value=[KEY])
+    monkeypatch.setattr(tasks, "hold_lease", claim)
+    monkeypatch.setattr(tasks, "requeue_due_requests", AsyncMock())
+    monkeypatch.setattr(tasks, "defectdojo_enabled", lambda: False)
+    monkeypatch.setenv("MATTERMOST_WEBHOOK_URL", "http://mattermost.test/hooks/test-hook")
+    send = MagicMock()
+    monkeypatch.setattr(tasks.notify_mattermost, "apply_async", send)
+    assert asyncio.run(tasks.dispatch_pending_requests()) == 1
+    send.assert_called_once_with(args=[REQUEST_ID], task_id=ANY, retry=False)

@@ -44,7 +44,6 @@ def advisory_severity(record, source):
 
 
 def select_severity(result):
-    # Prefer fresh observations; CodeScoring is the primary source within each group.
     for stale in (False, True):
         for name in ("codescoring", "cve_cna", "github", "osv"):
             source = result.get(name, {})

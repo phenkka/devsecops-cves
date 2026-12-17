@@ -1,5 +1,3 @@
-"""Local HTTP stub backed by the supplied CodeScoring policy JSON."""
-
 from copy import deepcopy
 import json
 from pathlib import Path
