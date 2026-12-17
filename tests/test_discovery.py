@@ -127,7 +127,6 @@ def test_malformed_project_is_not_treated_as_no_match(fixture):
     result = lookup(fixture, "CVE-2026-40894")
     assert result["codescoring"]["status"] == "error"
     assert result["cve_cna"]["matches"]
-    assert result["needs_recheck"] is True
 
 
 def test_unknown_installed_version_is_reported_as_unresolved(fixture):
@@ -167,7 +166,7 @@ def test_github_and_osv_find_component_without_cna_or_codescoring_links(fixture)
     assert len(result['matches'])==1
     assert result['matches'][0]['sources']==['github_purl','osv_purl']
     assert result['matches'][0]['project']['name']=='example/reports-api'
-    assert result['lookup_status']=='confirmed' and result['needs_recheck'] is False
+    assert result['lookup_status']=='confirmed'
 
 
 def test_osv_only_source_finds_component(fixture):
@@ -179,7 +178,6 @@ def test_osv_only_source_finds_component(fixture):
 def test_not_found_is_scheduled_for_recheck(fixture):
     result=lookup(fixture,'CVE-2099-9999999')
     assert result['lookup_status']=='unconfirmed'
-    assert result['needs_recheck'] is True
 
 
 def test_one_source_outage_does_not_remove_other_sources_and_is_not_reported_as_empty(fixture):
@@ -194,51 +192,7 @@ def test_one_source_outage_does_not_remove_other_sources_and_is_not_reported_as_
             assert result['cve_cna']['status']=='error'
             assert result['cve_cna']['issues']==['HTTP 503']
             assert result['github']['status']=='found' and result['osv']['status']=='found'
-            assert result['lookup_status']=='partial' and result['needs_recheck']
-    asyncio.run(scenario())
-
-
-def test_source_failure_preserves_its_previous_matches_as_stale(fixture):
-    async def scenario():
-        app=create_mock_app(discovery=fixture)
-        async with (
-            httpx.AsyncClient(base_url='http://cs.test',transport=httpx.ASGITransport(app=app),headers={'Authorization':'Token test-token'}) as cs,
-            httpx.AsyncClient(base_url='http://public.test',transport=httpx.ASGITransport(app=app)) as public,
-            httpx.AsyncClient(base_url='http://failed.test',transport=httpx.MockTransport(lambda r:httpx.Response(429))) as failed,
-        ):
-            client=CodeScoringClient(cs,1)
-            before=await discover_cve(client,CveRecordClient(public),'CVE-2099-1111111',AdvisoryClients(public,public))
-            after=await discover_cve(client,CveRecordClient(public),'CVE-2099-1111111',AdvisoryClients(failed,public),previous=before)
-            assert after['github']['status']=='error' and after['github']['stale'] is True
-            assert after['github']['matches']==before['github']['matches']
-            assert after['osv']['status']=='found'
-            assert after['lookup_status']=='partial'
-    asyncio.run(scenario())
-
-
-def test_repeated_outages_do_not_invent_last_success_time():
-    async def scenario():
-        async with httpx.AsyncClient(base_url="http://failed.test", transport=httpx.MockTransport(lambda r: httpx.Response(503))) as http:
-            client = CodeScoringClient(http, 1)
-            records = CveRecordClient(http)
-            advisories = AdvisoryClients(http, http)
-            before = await discover_cve(client, records, "CVE-2099-9999999", advisories)
-            after = await discover_cve(client, records, "CVE-2099-9999999", advisories, previous=before)
-            for source in ("codescoring", "cve_cna", "github", "osv"):
-                assert before[source]["status"] == after[source]["status"] == "error"
-                assert after[source].get("last_success_at") is None
-    asyncio.run(scenario())
-
-
-def test_success_time_survives_repeated_outages(fixture):
-    before = lookup(fixture, "CVE-2099-1111111")
-    async def scenario():
-        async with httpx.AsyncClient(base_url="http://failed.test", transport=httpx.MockTransport(lambda r: httpx.Response(503))) as http:
-            client, records, advisories = CodeScoringClient(http, 1), CveRecordClient(http), AdvisoryClients(http, http)
-            failed = await discover_cve(client, records, "CVE-2099-1111111", advisories, previous=before)
-            again = await discover_cve(client, records, "CVE-2099-1111111", advisories, previous=failed)
-            for source in ("codescoring", "cve_cna", "github", "osv"):
-                assert again[source]["last_success_at"] == before[source]["checked_at"]
+            assert result['lookup_status']=='partial'
     asyncio.run(scenario())
 
 
@@ -277,7 +231,7 @@ def test_purl_lookup_failure_keeps_direct_findings_and_schedules_retry(fixture):
     fixture["packages"] = []
     result = lookup(fixture, "CVE-2026-40894")
     assert result["codescoring"]["status"] == "partial"
-    assert result["lookup_status"] == "partial" and result["needs_recheck"]
+    assert result["lookup_status"] == "partial"
     assert result["matches"][0]["project"]["name"] == "example/orders-api"
     assert "HTTP 404" in result["codescoring"]["issues"][0]
 

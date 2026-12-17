@@ -5,7 +5,6 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      DEFECTDOJO_URL: ${DEFECTDOJO_URL:-}
     depends_on:
       redis:
         condition: service_healthy
@@ -24,8 +23,6 @@ services:
   redis:
     image: redis:8.4-alpine
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
-    ports:
-      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     restart: unless-stopped
@@ -110,7 +107,6 @@ services:
       GITHUB_ADVISORY_URL: ${GITHUB_ADVISORY_URL:-https://api.github.com}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       OSV_URL: ${OSV_URL:-https://api.osv.dev}
-      CVE_RECHECK_INTERVAL: ${CVE_RECHECK_INTERVAL:-3600}
       DEFECTDOJO_ENABLED: ${DEFECTDOJO_ENABLED:-false}
       DEFECTDOJO_URL: ${DEFECTDOJO_URL:-}
       DEFECTDOJO_TOKEN: ${DEFECTDOJO_TOKEN:-}
@@ -119,18 +115,6 @@ services:
       MATTERMOST_WEBHOOK_URL: ${MATTERMOST_WEBHOOK_URL:-}
       MATTERMOST_CHANNEL: ${MATTERMOST_CHANNEL:-}
       MATTERMOST_RETRY_INTERVAL: ${MATTERMOST_RETRY_INTERVAL:-60}
-    depends_on:
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
-
-  beat:
-    profiles: ["worker", "mock"]
-    build: .
-    command: ["celery", "-A", "service.celery_app:app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule", "--pidfile=/tmp/celerybeat.pid"]
-    environment:
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      CELERY_BEAT_INTERVAL: ${CELERY_BEAT_INTERVAL:-60}
     depends_on:
       redis:
         condition: service_healthy

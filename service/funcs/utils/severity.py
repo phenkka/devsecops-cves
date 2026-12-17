@@ -44,10 +44,8 @@ def advisory_severity(record, source):
 
 
 def select_severity(result):
-    for stale in (False, True):
-        for name in ("codescoring", "cve_cna", "github", "osv"):
-            source = result.get(name, {})
-            value = normalize_severity(source.get("severity"))
-            if value is not None and bool(source.get("stale")) == stale:
-                return value, name
-    return None, None
+    for name in ("codescoring", "cve_cna", "github", "osv"):
+        value = normalize_severity(result.get(name, {}).get("severity"))
+        if value is not None:
+            return value
+    return None

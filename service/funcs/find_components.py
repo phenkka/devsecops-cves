@@ -1,6 +1,5 @@
 import asyncio
 from copy import deepcopy
-from datetime import datetime, timezone
 import json
 import re
 import httpx
@@ -225,29 +224,16 @@ def summarize_lookup(result: dict) -> str:
 
 async def discover_cve(
     client: CodeScoringClient, records: CveRecordClient, cve: str,
-    advisories: AdvisoryClients, previous: dict | None = None,
+    advisories: AdvisoryClients,
 ) -> dict:
-    previous = previous or {}
     result = {}
     async def attempt(name, operation):
         try:
             async with asyncio.timeout(25):
                 source = await operation()
         except (httpx.HTTPError, CveRecordError, CodeScoringError, ValueError, KeyError, TypeError, TimeoutError) as exc:
-            old = previous.get(name, {})
-            source = {"status": "error", "matches": deepcopy(old.get("matches", [])),
-                      "issues": [f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__],
-                      "stale": bool(old.get("matches")) or old.get("severity") is not None,
-                      "severity": old.get("severity"),
-                      "advisory_ids": old.get("advisory_ids", [])}
-            last_success = old.get("last_success_at")
-            if not last_success and old.get("status") != "error":
-                last_success = old.get("checked_at")
-            if last_success:
-                source["last_success_at"] = last_success
-        source["checked_at"] = datetime.now(timezone.utc).isoformat()
-        if source["status"] != "error":
-            source["last_success_at"] = source["checked_at"]
+            reason = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+            source = {"status": "error", "matches": [], "issues": [reason]}
         result[name] = source
 
     async def direct():
@@ -296,5 +282,4 @@ async def discover_cve(
     await attempt("osv", osv)
     result["matches"] = merge_findings([row for source in result.values() for row in source["matches"]])
     result["lookup_status"] = summarize_lookup(result)
-    result["needs_recheck"] = result["lookup_status"] != "confirmed"
     return result

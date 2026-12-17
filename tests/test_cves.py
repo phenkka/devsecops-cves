@@ -1,58 +1,25 @@
-import json
-from datetime import datetime, timedelta
 from uuid import UUID
-
 import pytest
-from fastapi.testclient import TestClient
-from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import ResponseError
-from redis.exceptions import TimeoutError as RedisTimeoutError
-
-from main import app
-from service.storage import PENDING_REQUESTS_KEY
+from kombu.exceptions import OperationalError
 
 
-def test_accepts_and_saves_cve_list(client, redis_client):
-    payload = {"cves": ["CVE-1999-0067", "CVE-2021-44228", "CVE-2026-1234567"]}
+def test_queues_ordered_unique_list_and_returns_task_id(client, publish):
+    payload = {"cves": ["CVE-1999-0067", "CVE-2021-44228", "CVE-1999-0067"]}
     response = client.post("/cves", json=payload)
     assert response.status_code == 200
-
-    redis_client.pipeline.assert_called_once_with(transaction=True)
-    pipe = redis_client.pipeline.return_value
-    key = pipe.hset.call_args.args[0]
-    fields = pipe.hset.call_args.kwargs["mapping"]
-    assert key == f"cve:request:{fields['id']}"
-    assert UUID(fields["id"]).version == 4
-    assert response.json() == {"message": "accepted", "request_id": fields["id"]}
-    assert json.loads(fields["cves"]) == payload["cves"]
-    assert fields["status"] == "pending"
-    assert fields["updated_at"] == fields["created_at"]
-    assert fields["last_error"] == fields["failed_stage"] == ""
-    assert datetime.fromisoformat(fields["created_at"]).utcoffset() == timedelta(0)
-    pipe.sadd.assert_called_once_with(PENDING_REQUESTS_KEY, key)
-    pipe.execute.assert_awaited_once()
-    pipe.expire.assert_not_called()
+    result = response.json()
+    assert result["message"] == "accepted" and UUID(result["request_id"]).version == 4
+    publish.assert_called_once_with(args=[["CVE-1999-0067", "CVE-2021-44228"]], task_id=result["request_id"])
 
 
-def test_preserves_order_and_duplicates_in_storage(client, redis_client):
-    payload = {"cves": ["CVE-2022-22965", "CVE-2021-44228", "CVE-2022-22965"]}
-    response = client.post("/cves", json=payload)
-    assert response.status_code == 200
-    fields = redis_client.pipeline.return_value.hset.call_args.kwargs["mapping"]
-    assert response.json() == {"message": "accepted", "request_id": fields["id"]}
-    assert json.loads(fields["cves"]) == payload["cves"]
-
-
-def test_each_request_has_a_separate_record(client, redis_client):
-    request_ids = []
-    for _ in range(2):
-        response = client.post("/cves", json={"cves": ["CVE-2021-44228"]})
-        assert response.status_code == 200
-        request_ids.append(response.json()["request_id"])
-    calls = redis_client.pipeline.return_value.hset.call_args_list
-    assert len(calls) == 2
-    assert calls[0].args[0] != calls[1].args[0]
-    assert request_ids == [call.kwargs["mapping"]["id"] for call in calls]
+def test_client_cannot_reuse_or_modify_an_existing_request_id(client, publish):
+    payload = {"cves": ["CVE-2021-44228"]}
+    request_id = client.post("/cves", json=payload).json()["request_id"]
+    assert set(client.get("/openapi.json").json()["paths"]) == {"/cves"}
+    for method in ("GET", "PUT", "PATCH", "DELETE"):
+        assert client.request(method, f"/cves/{request_id}").status_code == 404
+    assert client.post("/cves", json={**payload, "request_id": request_id}).status_code == 422
+    publish.assert_called_once_with(args=[payload["cves"]], task_id=request_id)
 
 
 @pytest.mark.parametrize("payload", [
@@ -64,10 +31,10 @@ def test_each_request_has_a_separate_record(client, redis_client):
     {"cves": [123]},
     {"cves": ["CVE-2021-44228"], "unexpected": True},
 ])
-def test_rejects_invalid_body_without_writing(client, redis_client, payload):
+def test_rejects_invalid_body_without_publishing(client, publish, payload):
     response = client.post("/cves", json=payload)
     assert response.status_code == 422
-    redis_client.pipeline.assert_not_called()
+    publish.assert_not_called()
 
 
 @pytest.mark.parametrize("invalid_cve", [
@@ -81,37 +48,24 @@ def test_rejects_invalid_body_without_writing(client, redis_client, payload):
     "CVE-２０２１-44228",
     "",
 ])
-def test_rejects_entire_batch_without_writing(client, redis_client, invalid_cve):
+def test_rejects_entire_batch_without_publishing(client, publish, invalid_cve):
     response = client.post("/cves", json={"cves": ["CVE-2021-44228", invalid_cve]})
     assert response.status_code == 422
-    redis_client.pipeline.assert_not_called()
+    publish.assert_not_called()
 
 
-def test_rejects_malformed_json_without_writing(client, redis_client):
+def test_rejects_malformed_json_without_publishing(client, publish):
     response = client.post(
         "/cves", content="{broken", headers={"Content-Type": "application/json"}
     )
     assert response.status_code == 422
-    redis_client.pipeline.assert_not_called()
+    publish.assert_not_called()
 
 
-@pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, ResponseError])
-def test_does_not_acknowledge_when_redis_write_fails(client, redis_client, error_type):
-    redis_client.pipeline.return_value.execute.side_effect = error_type("test storage failure")
+
+@pytest.mark.parametrize("error", [OperationalError, OSError])
+def test_publication_failure_returns_503(client, publish, error):
+    publish.side_effect = error("test queue failure")
     response = client.post("/cves", json={"cves": ["CVE-2021-44228"]})
     assert response.status_code == 503
-    assert response.json() == {"detail": "Could not save the request to Redis"}
-
-
-def test_redis_connection_is_closed_on_shutdown(redis_client):
-    with TestClient(app):
-        redis_client.ping.assert_awaited_once()
-    redis_client.aclose.assert_awaited_once()
-
-
-def test_startup_failure_closes_redis_connection(redis_client):
-    redis_client.ping.side_effect = RedisConnectionError("test unavailable at startup")
-    with pytest.raises(RedisConnectionError):
-        with TestClient(app):
-            pass
-    redis_client.aclose.assert_awaited_once()
+    assert response.json() == {"detail": "Could not publish the CVE task"}

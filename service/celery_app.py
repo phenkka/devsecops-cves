@@ -1,5 +1,9 @@
 import os
+from math import ceil
 from celery import Celery
+
+
+QUEUE_PREFIX = "cve:broker:v2:"
 
 
 def interval(name: str, default: str) -> float:
@@ -13,6 +17,11 @@ app = Celery(
     "cves", broker=os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0"),
     include=["service.tasks"],
 )
+visibility_timeout = max(3600, 600 + ceil(max(
+    interval("CELERY_RETRY_INTERVAL", "5"),
+    interval("DEFECTDOJO_RETRY_INTERVAL", "60"),
+    interval("MATTERMOST_RETRY_INTERVAL", "60"),
+)))
 app.conf.update(
     task_default_queue="cves",
     task_serializer="json",
@@ -20,20 +29,14 @@ app.conf.update(
     task_ignore_result=True,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
-    task_publish_retry=False,
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
     broker_connection_timeout=3,
     broker_transport_options={
-        "global_keyprefix": "cve:celery:",
-        "socket_connect_timeout": 3, "socket_timeout": 3,
-        "visibility_timeout": 3600,
+        "global_keyprefix": QUEUE_PREFIX,
+        "socket_connect_timeout": 3,
+        "socket_timeout": 3,
+        "visibility_timeout": visibility_timeout,
     },
     timezone="UTC",
-    beat_schedule={
-        "dispatch-due-requests": {
-            "task": "service.tasks.dispatch_due_requests",
-            "schedule": interval("CELERY_BEAT_INTERVAL", "60"),
-        },
-    },
 )

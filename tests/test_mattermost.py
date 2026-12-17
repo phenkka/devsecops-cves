@@ -4,11 +4,10 @@ from pathlib import Path
 import httpx
 import pytest
 from service.funcs.find_components import normalize_finding
-from service.funcs.prepare_alert import format_request_result, prepare_alert
+from service.funcs.prepare_alert import prepare_alert
 from service.funcs.prepare_mattermost import inline_code, prepare_mattermost
-from service.funcs.send_mattermost import ready_for_mattermost
 from service.mattermost import MattermostClient, MattermostError, create_mattermost_client, mattermost_enabled, validate_webhook_url
-from service.schemas import RequestResult
+from service.schemas import ProjectDefectDojoResult
 
 
 REQUEST_ID = "550e8400-e29b-41d4-a716-446655440000"
@@ -28,91 +27,62 @@ def example_result():
             "codescoring": {"status": "not_found"}, "cve_cna": {"status": "not_found"}, "matches": [],
         },
     }
-    return format_request_result(RequestResult(
-        request_id=REQUEST_ID, cves=list(discovery), status="ready", policy_status="updated",
-        lookup_status="partial", revision=1, created_at="2026-12-17T10:00:00Z",
-        alert=prepare_alert(REQUEST_ID, list(discovery), discovery, 1),
-        defectdojo={
-            "status": "checked", "revision": 1, "base_url": "https://dojo.example.org",
-            "projects": [{
-                "project_id": 1, "project_name": "example/orders-api", "product_id": 100,
-                "status": "checked", "priority": "high", "priority_reasons": ["endpoint_domain"],
-                "external": False, "deployed_regions": ["RU", "KZ"],
-                "metadata_status": "checked", "endpoints_status": "checked", "endpoint_count": 1,
-                "priority_endpoints": [{"id": 1, "host": "api.goldapple.ru", "matched_domain": "goldapple.ru"}],
-            }],
-        },
-    ))
+    alerts = [prepare_alert(cve, row) for cve, row in discovery.items()]
+    match = alerts[0].matches[0]
+    match.alert_priority = "high"
+    match.defectdojo = ProjectDefectDojoResult(
+        check_status="checked", endpoints_url="https://dojo.example.org/api/v2/endpoints/?product=100",
+    )
+    return alerts
 
 
-def test_message_contains_cve_severity_priority_component_projects_and_locations():
-    text = prepare_mattermost(example_result())
+def test_message_contains_cve_summary_and_one_link_to_all_project_endpoints():
+    result = example_result()
+    text = prepare_mattermost(result[0])
     for value in [
-        REQUEST_ID, "CVE-2026-40894", "CVE-2099-9999999", "medium", "high",
-        "opentelemetry.api", "1.9.0", "pkg:nuget/opentelemetry.api@1.9.0",
-        "example/orders-api", "main", "/app/bom.json", "1.15.3", "api.goldapple.ru",
-        "https://dojo.example.org/product/100", "unconfirmed",
+        "CVE-2026-40894", "medium",
+        "🔴 Высокий приоритет", "opentelemetry.api 1.9.0", "example/orders-api", "main", "1.15.3",
+        "https://dojo.example.org/api/v2/endpoints/?product=100",
     ]:
         assert value in text
-    assert "Совпадения с компонентами и проектами пока не найдены" in text
-    assert "**Серьезность**" in text and "**Приоритет алерта**" in text
+    assert text.count("[Все ручки]") == 1
+    assert not any(value in text for value in ["api.goldapple.ru", "host=", "/app/bom.json", "pkg:nuget"])
+    assert text.startswith("**🔎 CVE-2026-40894**") and "CVE-2099-9999999" not in text
+
+
+def test_message_for_cve_without_matches_has_no_markdown_heading_or_request_id():
+    result = example_result()
+    text = prepare_mattermost(result[1])
+    assert text.startswith("**🔎 CVE-2099-9999999**") and "CVE-2026-40894" not in text
+    assert "_Совпадения с компонентами и проектами пока не найдены_" in text
+    assert REQUEST_ID not in text
+    assert not any(line.startswith("#") for line in text.splitlines())
 
 
 def test_formatter_preserves_all_projects_in_large_alert():
     result = example_result()
-    original = result.alert.cves[0].matches[0]
+    original = result[0].matches[0]
     matches = []
     for index in range(100):
         match = original.model_copy(deep=True)
         match.project.name = f"example/project-{index}"
+        match.project.pk = index + 1
         matches.append(match)
-    result.alert.cves[0].matches = matches
-    text = prepare_mattermost(result)
-    assert len(text) > 16383
+    matches[-1].alert_priority = "normal"
+    matches.append(matches[0])
+    result[0].matches = matches
+    text = prepare_mattermost(result[0])
+    assert len(text) < 16383
+    assert "Проекты **100**" in text
     assert all(f"example/project-{index} " in text for index in range(100))
-    assert text.count("**Проект**") == 100
+    assert text.count("  - ") == 100
+    assert text.count("opentelemetry.api 1.9.0") == 2
+    assert text.index("🔴 Высокий приоритет") < text.index("⚪ Обычный приоритет")
 
 
 def test_inline_code_handles_backticks_and_line_breaks():
     assert inline_code("a`b\nc") == "`` a`b c ``"
     assert inline_code("plain") == "` plain `"
-
-
-def test_delivery_can_complete_with_unconfirmed_cve_after_all_dd_checks():
-    assert ready_for_mattermost(example_result(), True)
-
-
-@pytest.mark.parametrize("field,value", [
-    ("status", "processing"), ("policy_status", "pending"), ("alert", None), ("defectdojo", None),
-])
-def test_delivery_waits_for_required_base_data(field, value):
-    result = example_result()
-    setattr(result, field, value)
-    assert not ready_for_mattermost(result, True)
-
-
-@pytest.mark.parametrize("field,value", [
-    ("status", "pending"), ("pending_project_count", 1), ("error_project_count", 1),
-    ("next_retry_at", "2026-12-17T11:00:00Z"),
-])
-def test_delivery_waits_for_unfinished_or_failed_dd_check(field, value):
-    result = example_result()
-    setattr(result.defectdojo, field, value)
-    assert not ready_for_mattermost(result, True)
-
-
-def test_terminal_dd_skip_allows_delivery_with_partial_details():
-    result = example_result()
-    result.defectdojo.status = "partial"
-    result.defectdojo.checked_project_count = 0
-    result.defectdojo.skipped_project_count = 1
-    assert ready_for_mattermost(result, True)
-
-
-def test_disabled_dd_allows_delivery_of_base_result():
-    result = example_result()
-    result.defectdojo = None
-    assert ready_for_mattermost(result, False)
 
 
 def test_webhook_uses_json_text_and_redacts_secret_in_http_logs(caplog):
