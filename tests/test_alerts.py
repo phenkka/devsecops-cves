@@ -23,14 +23,16 @@ def test_prepares_alert_with_correct_cve_component_project_links_from_both_sourc
             cs = CodeScoringClient(http, 1)
             discovery = {cve: await discover_cve(cs, CveRecordClient(source), cve, AdvisoryClients(source, source)) for cve in dict.fromkeys(cves)}
         before = json.dumps(discovery, sort_keys=True)
-        alerts = [prepare_alert(cve, row) for cve, row in discovery.items()]
+        alerts = [prepare_alert(cve, row, "http://local.test/") for cve, row in discovery.items()]
         assert [row.cve for row in alerts] == list(dict.fromkeys(cves))
         first, second, empty = alerts
         match = first.matches[0]
         assert match.component.name == "opentelemetry.api"
+        assert match.component.package_url == "http://local.test/cabinet/catalog/packages/715"
         assert match.project.name == "example/orders-api"
         assert match.fixed_versions == ["1.15.3"] and first.severity == "medium"
         assert second.matches[0].project.name == "example/reports-api"
+        assert second.matches[0].component.package_url == "http://local.test/cabinet/catalog/packages/716"
         assert empty.lookup_status == "unconfirmed" and empty.matches == []
         assert json.dumps(discovery, sort_keys=True) == before
     asyncio.run(scenario())

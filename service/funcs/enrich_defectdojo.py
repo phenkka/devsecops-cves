@@ -26,6 +26,6 @@ async def enrich_alerts(client: DefectDojoClient, alerts: list[CveAlertResult]) 
                     priority = "high" if any(matched_domain(endpoint["host"], domains) for endpoint in endpoints) else "normal"
                     projects[name] = (priority, ProjectDefectDojoResult(
                         check_status="checked",
-                        endpoints_url=f"{base_url}/endpoints?product={product_id}",
+                        asset_url=f"{base_url}/asset/{product_id}",
                     ))
             match.alert_priority, match.defectdojo = projects[name]

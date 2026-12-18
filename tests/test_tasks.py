@@ -1,5 +1,4 @@
 import json
-from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
@@ -70,18 +69,17 @@ def test_policy_is_not_reapplied_after_followup_publication_failure(monkeypatch)
     assert publish.call_count == 2
 
 
-def test_mattermost_retry_only_includes_messages_without_confirmation(monkeypatch):
-    async def send(pending, checked_at):
-        assert checked_at.tzinfo == timezone.utc
+@pytest.mark.parametrize("old_arguments", [(), ("2026-12-17T10:00:00Z",)])
+def test_mattermost_retry_only_includes_messages_without_confirmation(monkeypatch, old_arguments):
+    async def send(pending):
         assert pending.popleft() == "first"
         raise tasks.MattermostError("synthetic outage")
     retry = Mock(side_effect=Retry())
     monkeypatch.setattr(tasks, "send_mattermost", send)
     monkeypatch.setattr(tasks.notify_mattermost, "retry", retry)
-    checked_at = datetime.now(timezone.utc).isoformat()
     with pytest.raises(Retry):
-        tasks.notify_mattermost.run(ID, ["first", "second", "third"], checked_at)
-    assert retry.call_args.kwargs["args"] == [ID, ["second", "third"], checked_at]
+        tasks.notify_mattermost.run(ID, ["first", "second", "third"], *old_arguments)
+    assert retry.call_args.kwargs["args"] == [ID, ["second", "third"]]
 
 
 def test_defectdojo_retry_keeps_discovered_matches(monkeypatch):

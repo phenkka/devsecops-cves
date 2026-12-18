@@ -10,18 +10,20 @@ def inline_code(value) -> str:
     return f"{delimiter} {text} {delimiter}"
 
 
-def dependency_key(match: AlertMatch) -> tuple[str, str, tuple[str, ...]]:
-    return match.component.name, match.component.version or "", tuple(sorted(set(match.fixed_versions)))
+def dependency_key(match: AlertMatch) -> tuple[str, str, str, tuple[str, ...]]:
+    component = match.component
+    fixed_versions = tuple(sorted(set(match.fixed_versions)))
+    return component.name, component.version or "", component.package_url or "", fixed_versions
 
 
 def project_line(match: AlertMatch) -> str:
-    parts = [inline_code(match.project.name)]
+    parts = [f"📁 {inline_code(match.project.name)}"]
     context = match.defectdojo
-    if context.endpoints_url:
-        parts.append(f"[Все ручки]({context.endpoints_url})")
+    if context.asset_url:
+        parts.append(f"[Тык]({context.asset_url})")
     if context.error:
         parts.append(f"ДД {inline_code(context.check_status)}: {inline_code(context.error)}")
-    return "  - " + " · ".join(parts)
+    return " · ".join(parts)
 
 
 def prepare_mattermost(cve: CveAlertResult) -> str:
@@ -41,11 +43,15 @@ def prepare_mattermost(cve: CveAlertResult) -> str:
     ))
     for priority, group in groupby(matches, key=lambda match: match.alert_priority):
         title = "🔴 Высокий приоритет" if priority == "high" else "⚪ Обычный приоритет"
-        lines.extend(["", f"**{title}**", ""])
-        for (name, version, fixed_versions), projects in groupby(group, key=dependency_key):
-            dependency = inline_code(f"{name} {version}" if version else name)
+        lines.extend(["", f"**{title}**"])
+        for (name, version, package_url, fixed_versions), projects in groupby(group, key=dependency_key):
+            label = f"{name} {version}" if version else name
+            dependency = [f"📦 {inline_code(label)}"]
+            if package_url:
+                dependency.append(f"[Тык]({package_url})")
             if fixed_versions:
-                dependency += " · исправлено в " + ", ".join(inline_code(value) for value in fixed_versions)
-            lines.append(f"- {dependency}")
-            lines.extend(dict.fromkeys(project_line(match) for match in projects))
+                versions = ", ".join(inline_code(value) for value in fixed_versions)
+                dependency.append(f"(испр. в {versions})")
+            project_lines = dict.fromkeys(project_line(match) for match in projects)
+            lines.extend(["", "  \n".join([" · ".join(dependency), *project_lines])])
     return "\n".join(lines)

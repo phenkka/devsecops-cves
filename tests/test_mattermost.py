@@ -28,25 +28,30 @@ def example_result():
             "codescoring": {"status": "not_found"}, "cve_cna": {"status": "not_found"}, "matches": [],
         },
     }
-    alerts = [prepare_alert(cve, row) for cve, row in discovery.items()]
+    alerts = [prepare_alert(cve, row, "https://codescoring.example.org/") for cve, row in discovery.items()]
     match = alerts[0].matches[0]
     match.alert_priority = "high"
     match.defectdojo = ProjectDefectDojoResult(
-        check_status="checked", endpoints_url="https://dojo.example.org/endpoints?product=100",
+        check_status="checked", asset_url="https://dojo.example.org/asset/100",
     )
     return alerts
 
 
-def test_message_contains_cve_summary_and_one_link_to_all_project_endpoints():
+def test_message_contains_cve_summary_and_links_to_the_package_and_asset():
     result = example_result()
     text = prepare_mattermost(result[0])
     for value in [
         "CVE-2026-40894", "medium",
         "🔴 Высокий приоритет", "opentelemetry.api 1.9.0", "example/orders-api", "1.15.3",
-        "https://dojo.example.org/endpoints?product=100",
+        "[Тык](https://dojo.example.org/asset/100)",
     ]:
         assert value in text
-    assert text.count("[Все ручки]") == 1
+    assert text.count("[Тык]") == 2
+    assert text.endswith(
+        "📦 ` opentelemetry.api 1.9.0 ` · [Тык](https://codescoring.example.org/cabinet/catalog/packages/715)"
+        " · (испр. в ` 1.15.3 `)  \n"
+        "📁 ` example/orders-api ` · [Тык](https://dojo.example.org/asset/100)"
+    )
     assert not any(value in text for value in ["api.goldapple.ru", "host=", "/app/bom.json", "pkg:nuget",
                                                 "60fa5ddd", "/api/v2/endpoints/"])
     assert text.startswith("**🔎 CVE-2026-40894**") and "CVE-2099-9999999" not in text
@@ -77,9 +82,25 @@ def test_formatter_preserves_all_projects_in_large_alert():
     assert len(text) < 16383
     assert "Проекты **100**" in text
     assert all(f"example/project-{index} " in text for index in range(100))
-    assert text.count("  - ") == 100
+    assert sum(line.startswith("📁 ") for line in text.splitlines()) == 100
     assert text.count("opentelemetry.api 1.9.0") == 2
     assert text.index("🔴 Высокий приоритет") < text.index("⚪ Обычный приоритет")
+
+
+def test_formatter_groups_projects_by_package_card():
+    alert = example_result()[0]
+    first = alert.matches[0]
+    second = first.model_copy(deep=True)
+    second.project.name = "example/other-orders-api"
+    third = first.model_copy(deep=True)
+    third.project.name = "example/reports-api"
+    third.component.package_url = "https://codescoring.example.org/cabinet/catalog/packages/716"
+    alert.matches = [first, second, third]
+
+    text = prepare_mattermost(alert)
+    assert text.count("📦 ") == 2
+    assert "📁 ` example/other-orders-api ` · [Тык](https://dojo.example.org/asset/100)\n\n📦 " in text
+    assert "/packages/716) · (испр. в ` 1.15.3 `)  \n📁 ` example/reports-api `" in text
 
 
 def test_inline_code_handles_backticks_and_line_breaks():

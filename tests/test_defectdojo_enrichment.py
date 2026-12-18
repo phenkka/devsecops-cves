@@ -25,7 +25,7 @@ def test_endpoint_lookup_uses_selected_or_default_regions_and_shares_result(meta
                                      headers={"Authorization": "Token dojo-test-token"}) as http:
             await enrich_alerts(DefectDojoClient(http, priority_domains(DEFAULT_PRIORITY_DOMAINS)), alerts)
         assert all(alert.matches[0].alert_priority == expected for alert in alerts)
-        assert all(alert.matches[0].defectdojo.endpoints_url == "http://dojo.test/endpoints?product=100"
+        assert all(alert.matches[0].defectdojo.asset_url == "http://dojo.test/asset/100"
                    for alert in alerts)
         assert [path for _, path, _ in app.state.requests] == ["/api/v2/products/", "/api/v2/endpoints/"]
     asyncio.run(scenario())

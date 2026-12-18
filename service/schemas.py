@@ -25,6 +25,7 @@ class AcceptedRequest(BaseModel):
 class AlertComponent(BaseModel):
     name: str
     version: str | None
+    package_url: str | None = None
 
 
 class AlertProject(BaseModel):
@@ -33,7 +34,7 @@ class AlertProject(BaseModel):
 
 
 class ProjectDefectDojoResult(BaseModel):
-    endpoints_url: str | None = None
+    asset_url: str | None = None
     check_status: Literal["disabled", "checked", "skipped"] = "disabled"
     error: str | None = None
 

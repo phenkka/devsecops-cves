@@ -1,6 +1,5 @@
 import asyncio
 from collections import deque
-from datetime import datetime, timezone
 import logging
 import os
 import httpx
@@ -45,8 +44,12 @@ async def discover_alerts(cves: list[str]) -> list[dict]:
         create_advisory_clients(os.getenv("GITHUB_ADVISORY_URL", "https://api.github.com"),
                                 os.getenv("OSV_URL", "https://api.osv.dev"), os.getenv("GITHUB_TOKEN", "")) as advisories,
     ):
-        return [prepare_alert(cve, await discover_cve(client, records, cve, advisories)).model_dump(mode="json")
-                for cve in cves]
+        codescoring_url = str(client.http.base_url)
+        alerts = []
+        for cve in cves:
+            discovery = await discover_cve(client, records, cve, advisories)
+            alerts.append(prepare_alert(cve, discovery, codescoring_url).model_dump(mode="json"))
+        return alerts
 
 
 async def render_alerts(discovered: list[dict]) -> list[str]:
@@ -97,9 +100,8 @@ def prepare_notifications(self, request_id: str, cves: list[str], discovered: li
         raise self.retry(
             exc=exc, kwargs={"discovered": discovered}, countdown=interval("DEFECTDOJO_RETRY_INTERVAL", "60"),
         )
-    checked_at = datetime.now(timezone.utc).isoformat()
     try:
-        notify_mattermost.apply_async(args=[request_id, messages, checked_at])
+        notify_mattermost.apply_async(args=[request_id, messages])
     except PUBLISH_ERRORS as exc:
         raise self.retry(
             exc=exc, kwargs={"discovered": discovered}, countdown=interval("CELERY_RETRY_INTERVAL", "5"),
@@ -107,12 +109,12 @@ def prepare_notifications(self, request_id: str, cves: list[str], discovered: li
 
 
 @app.task(bind=True, max_retries=None)
-def notify_mattermost(self, request_id: str, messages: list[str], checked_at: str) -> None:
+def notify_mattermost(self, request_id: str, messages: list[str], _checked_at: str | None = None) -> None:
     pending = deque(messages)
     try:
-        asyncio.run(send_mattermost(pending, datetime.fromisoformat(checked_at)))
+        asyncio.run(send_mattermost(pending))
     except (MattermostError, httpx.HTTPError) as exc:
         raise self.retry(
-            exc=exc, args=[request_id, list(pending), checked_at], countdown=interval("MATTERMOST_RETRY_INTERVAL", "60"),
+            exc=exc, args=[request_id, list(pending)], countdown=interval("MATTERMOST_RETRY_INTERVAL", "60"),
         )
     logger.info("Request %s: Mattermost delivery finished", request_id)
