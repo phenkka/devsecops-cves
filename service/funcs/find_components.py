@@ -16,17 +16,6 @@ from service.funcs.utils.purl_matching import (
 )
 
 
-def finding_location(item: dict) -> dict:
-    return {
-        "files": item.get("files"),
-        "relation": item.get("relation"),
-        "environments": item.get("envs", []),
-        "parents": item.get("parents"),
-        "requirement": item.get("requirement"),
-        "match_type": item.get("match_type"),
-    }
-
-
 def normalize_finding(item: dict, source: str = "codescoring_cve") -> dict:
     dependency = item.get("dependency")
     project = item.get("project")
@@ -39,31 +28,15 @@ def normalize_finding(item: dict, source: str = "codescoring_cve") -> dict:
         or type(project.get("pk")) is not int
         or not isinstance(project.get("name"), str)
         or type(project.get("version_pk")) is not int
-        or not isinstance(project.get("version_name"), str)
     ):
         raise CodeScoringError("Finding has invalid package or project identifiers")
-    files = item.get("files")
-    envs = item.get("envs", [])
-    if (
-        (files is not None and (not isinstance(files, list) or not all(isinstance(f, dict) for f in files)))
-        or not isinstance(envs, list)
-        or not all(isinstance(env, str) for env in envs)
-    ):
-        raise CodeScoringError("Finding has invalid files or environments")
     return {
-        "dependency": dependency,
-        "project": project,
-        "files": files,
-        "relation": item.get("relation"),
-        "envs": envs,
+        "dependency": {field: dependency[field] for field in ("pk", "name", "version")},
+        "project": {field: project[field] for field in ("pk", "name", "version_pk")},
         "sources": [source],
-        "locations": [finding_location(item)],
         "evidence": [{
             "source": source,
             "fixed_version": item.get("fixed_version"),
-            "reachable": item.get("reachable"),
-            "triage_status": item.get("triage_status"),
-            "reachability_status": item.get("reachability_status"),
         }],
     }
 
@@ -74,10 +47,7 @@ async def find_projects_by_purl(client: CodeScoringClient, purl: str, source: st
         if type(package.get("pk")) is not int:
             raise CodeScoringError("Catalog package has no numeric identifier")
         for occurrence in await client.find_package_occurrences(package["pk"]):
-            finding = normalize_finding({
-                **occurrence, "dependency": package,
-                "envs": [occurrence["env"]] if occurrence.get("env") else [],
-            }, source=source)
+            finding = normalize_finding({**occurrence, "dependency": package}, source=source)
             finding["purl"] = purl
             matches.append(finding)
     return matches
@@ -154,15 +124,11 @@ def merge_findings(findings: list[dict]) -> list[dict]:
         key = (item["dependency"]["pk"], item["project"]["pk"], item["project"]["version_pk"])
         if key not in merged:
             merged[key] = deepcopy(item)
-            merged[key].setdefault("locations", [finding_location(item)])
             continue
         previous = merged[key]
-        locations = item.get("locations", [finding_location(item)])
-        previous["locations"] = list({json.dumps(value, sort_keys=True): value
-                                      for value in [*previous["locations"], *locations]}.values())
-        for field in ["sources", "envs", "evidence", "files"]:
-            entries = [*(previous.get(field) or []), *(item.get(field) or [])]
-            previous[field] = list({json.dumps(value, sort_keys=True): value for value in entries}.values())
+        previous["sources"] = list(dict.fromkeys([*previous["sources"], *item["sources"]]))
+        evidence = [*previous["evidence"], *item["evidence"]]
+        previous["evidence"] = list({json.dumps(value, sort_keys=True): value for value in evidence}.values())
         if item.get("purl"):
             previous["purl"] = item["purl"]
     return list(merged.values())
@@ -262,8 +228,6 @@ async def discover_cve(
             package = packages[dependency_id]
             if package is not None:
                 finding["purl"] = package["purl"]
-                finding["dependency"] = {**dependency, "purl": package["purl"],
-                                         "language": package.get("language", dependency.get("language"))}
         return {"status": "partial" if issues else "found" if matches else "not_found",
                 "matches": matches, "issues": issues,
                 "severity": highest_severity(codescoring_severity(row.get("vulnerability")) for row in rows)}

@@ -68,7 +68,7 @@ MATTERMOST_RETRY_INTERVAL=60
 **🔴 Высокий приоритет**
 
 - ` opentelemetry.api 1.9.0 ` · исправлено в ` 1.15.3 `
-  - ` example/orders-api ` · ` main ` · [Все ручки](https://dojo.example.org/api/v2/endpoints/?product=100)
+  - ` example/orders-api ` · [Все ручки](https://dojo.example.org/endpoints?product=100)
 
 _Проверено 17.12.2026 10:00:00 UTC · Отправлено 17.12.2026 10:00:03 UTC_
 ```

@@ -51,7 +51,8 @@ def test_broker_carries_cves_retries_delivery_and_cleans_acknowledged_tasks(mock
         messages = until(delivered)
         assert all(message["channel"] == "cve-alerts" for message in messages)
         assert CVE in messages[0]["text"] and "example/orders-api" in messages[0]["text"]
-        assert "🔴 Высокий приоритет" in messages[0]["text"] and "/api/v2/endpoints/?product=100" in messages[0]["text"]
+        assert "🔴 Высокий приоритет" in messages[0]["text"] and "/endpoints?product=100" in messages[0]["text"]
+        assert "/api/v2/endpoints/" not in messages[0]["text"] and "` main `" not in messages[0]["text"]
         assert EMPTY_CVE in messages[1]["text"]
         assert all("Проверено" in message["text"] and "Отправлено" in message["text"] for message in messages)
         duplicate = http.post(api + "/cves", json={"cves": [CVE]})

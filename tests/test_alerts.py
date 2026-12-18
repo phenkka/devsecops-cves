@@ -28,7 +28,7 @@ def test_prepares_alert_with_correct_cve_component_project_links_from_both_sourc
         first, second, empty = alerts
         match = first.matches[0]
         assert match.component.name == "opentelemetry.api"
-        assert match.project.name == "example/orders-api" and match.project.version_name == "main"
+        assert match.project.name == "example/orders-api"
         assert match.fixed_versions == ["1.15.3"] and first.severity == "medium"
         assert second.matches[0].project.name == "example/reports-api"
         assert empty.lookup_status == "unconfirmed" and empty.matches == []

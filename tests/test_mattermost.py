@@ -18,6 +18,7 @@ def example_result():
     fixture = json.loads((Path(__file__).parents[1] / "dev/discovery.json").read_text())
     finding = normalize_finding(fixture["findings"][0])
     finding["purl"] = fixture["packages"][0]["purl"]
+    finding["project"]["version_name"] = "60fa5ddd"
     discovery = {
         "CVE-2026-40894": {
             "codescoring": {"status": "found", "severity": "medium"}, "cve_cna": {"status": "not_found"},
@@ -31,7 +32,7 @@ def example_result():
     match = alerts[0].matches[0]
     match.alert_priority = "high"
     match.defectdojo = ProjectDefectDojoResult(
-        check_status="checked", endpoints_url="https://dojo.example.org/api/v2/endpoints/?product=100",
+        check_status="checked", endpoints_url="https://dojo.example.org/endpoints?product=100",
     )
     return alerts
 
@@ -41,12 +42,13 @@ def test_message_contains_cve_summary_and_one_link_to_all_project_endpoints():
     text = prepare_mattermost(result[0])
     for value in [
         "CVE-2026-40894", "medium",
-        "🔴 Высокий приоритет", "opentelemetry.api 1.9.0", "example/orders-api", "main", "1.15.3",
-        "https://dojo.example.org/api/v2/endpoints/?product=100",
+        "🔴 Высокий приоритет", "opentelemetry.api 1.9.0", "example/orders-api", "1.15.3",
+        "https://dojo.example.org/endpoints?product=100",
     ]:
         assert value in text
     assert text.count("[Все ручки]") == 1
-    assert not any(value in text for value in ["api.goldapple.ru", "host=", "/app/bom.json", "pkg:nuget"])
+    assert not any(value in text for value in ["api.goldapple.ru", "host=", "/app/bom.json", "pkg:nuget",
+                                                "60fa5ddd", "/api/v2/endpoints/"])
     assert text.startswith("**🔎 CVE-2026-40894**") and "CVE-2099-9999999" not in text
 
 

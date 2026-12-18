@@ -30,7 +30,6 @@ class AlertComponent(BaseModel):
 class AlertProject(BaseModel):
     pk: int
     name: str
-    version_name: str
 
 
 class ProjectDefectDojoResult(BaseModel):

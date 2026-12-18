@@ -15,10 +15,7 @@ def dependency_key(match: AlertMatch) -> tuple[str, str, tuple[str, ...]]:
 
 
 def project_line(match: AlertMatch) -> str:
-    project = match.project
-    parts = [inline_code(project.name)]
-    if project.version_name:
-        parts.append(inline_code(project.version_name))
+    parts = [inline_code(match.project.name)]
     context = match.defectdojo
     if context.endpoints_url:
         parts.append(f"[Все ручки]({context.endpoints_url})")
@@ -40,7 +37,7 @@ def prepare_mattermost(cve: CveAlertResult) -> str:
         lines.extend(["", "_Совпадения с компонентами и проектами пока не найдены_"])
     matches = sorted(cve.matches, key=lambda match: (
         match.alert_priority != "high", dependency_key(match),
-        match.project.name, match.project.version_name,
+        match.project.name,
     ))
     for priority, group in groupby(matches, key=lambda match: match.alert_priority):
         title = "🔴 Высокий приоритет" if priority == "high" else "⚪ Обычный приоритет"
