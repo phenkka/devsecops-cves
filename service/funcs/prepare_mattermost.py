@@ -36,7 +36,7 @@ def prepare_mattermost(cve: CveAlertResult) -> str:
         summary.append(f"Проекты **{len({match.project.pk for match in cve.matches})}**")
     lines.append(" · ".join(summary))
     if not cve.matches:
-        lines.extend(["", "_Совпадения с компонентами и проектами пока не найдены_"])
+        lines.extend(["", "_В проектах CodeScoring совпадений по этой CVE не найдено_"])
     matches = sorted(cve.matches, key=lambda match: (
         match.alert_priority != "high", dependency_key(match),
         match.project.name,

@@ -62,7 +62,7 @@ def test_message_for_cve_without_matches_has_no_markdown_heading_or_request_id()
     result = example_result()
     text = prepare_mattermost(result[1])
     assert text.startswith("**🔎 CVE-2099-9999999**") and "CVE-2026-40894" not in text
-    assert "_Совпадения с компонентами и проектами пока не найдены_" in text
+    assert "_В проектах CodeScoring совпадений по этой CVE не найдено_" in text
     assert REQUEST_ID not in text
     assert not any(line.startswith("#") for line in text.splitlines())
 
