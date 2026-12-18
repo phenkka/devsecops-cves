@@ -180,11 +180,12 @@ async def match_advisory_packages(client: CodeScoringClient, rows: list[dict], s
 
 
 def summarize_lookup(result: dict) -> str:
-    matches = result.get("matches", [])
-    uncertain = any(source.get("status") in {"error", "unresolved", "partial"} for name, source in result.items()
-                    if name in {"codescoring", "cve_cna", "github", "osv"})
-    if matches:
-        return "partial" if uncertain else "confirmed"
+    direct_matches = bool(result.get("codescoring", {}).get("matches"))
+    external_matches = any(result.get(name, {}).get("matches") for name in ("cve_cna", "github", "osv"))
+    if direct_matches and external_matches:
+        return "confirmed"
+    if direct_matches or external_matches:
+        return "partial"
     return "unconfirmed"
 
 

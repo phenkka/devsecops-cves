@@ -69,7 +69,7 @@ MATTERMOST_RETRY_INTERVAL=60
 📦 `opentelemetry.api 1.9.0` · [Тык](https://codescoring.example.org/cabinet/catalog/packages/715) · (испр. в `1.15.3`)\
 📁 `example/orders-api` · [Тык](https://dojo.example.org/asset/100)
 
-Сначала показаны совпадения с высоким приоритетом
+Сначала показаны совпадения с высоким приоритетом. `confirmed` означает, что совпадения нашлись и напрямую в CodeScoring, и по данным хотя бы одного из внешних источников. [Правила определения статуса поиска](codescoring.md#как-данные-попадают-в-алерт)
 
 Сообщение для каждой CVE передается своим запросом webhook. Для длинного текста Mattermost поддерживает разделение на последовательные публикации по лимиту размера поста. Это поведение описано в [документации incoming webhooks](https://docs.mattermost.com/developers/integrate/webhooks/incoming)
 

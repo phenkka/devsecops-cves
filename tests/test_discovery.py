@@ -41,6 +41,7 @@ def test_combines_both_sources_without_duplicate_project_component_pairs(fixture
     result = lookup(fixture, "CVE-2026-40894", seen)
     assert result["codescoring"]["status"] == "found"
     assert result["cve_cna"]["status"] == "found"
+    assert result["lookup_status"] == "confirmed"
     assert len(result["matches"]) == 1
     assert result["matches"][0]["sources"] == ["codescoring_cve", "cve_cna_purl"]
     assert result["matches"][0]["purl"] == "pkg:nuget/opentelemetry.api@1.9.0"
@@ -92,6 +93,7 @@ def test_missing_record_does_not_remove_codescoring_matches(fixture):
     result = lookup(fixture, "CVE-2026-40894")
     assert result["cve_cna"]["status"] == "not_found"
     assert result["matches"][0]["sources"] == ["codescoring_cve"]
+    assert result["lookup_status"] == "partial"
 
 
 def test_custom_ranges_are_explicitly_unresolved(fixture):
@@ -127,6 +129,7 @@ def test_malformed_project_is_not_treated_as_no_match(fixture):
     result = lookup(fixture, "CVE-2026-40894")
     assert result["codescoring"]["status"] == "error"
     assert result["cve_cna"]["matches"]
+    assert result["lookup_status"] == "partial"
 
 
 def test_unknown_installed_version_is_reported_as_unresolved(fixture):
@@ -166,7 +169,22 @@ def test_github_and_osv_find_component_without_cna_or_codescoring_links(fixture)
     assert len(result['matches'])==1
     assert result['matches'][0]['sources']==['github_purl','osv_purl']
     assert result['matches'][0]['project']['name']=='example/reports-api'
-    assert result['lookup_status']=='confirmed'
+    assert result['lookup_status']=='partial'
+
+
+def test_direct_and_osv_matches_confirm_lookup_even_when_cna_has_no_package_coordinates(fixture):
+    cve = "CVE-2026-40894"
+    fixture["records"][cve]["containers"]["cna"]["affected"] = [
+        {"vendor": "open-telemetry", "product": "OpenTelemetry.Api"},
+    ]
+    fixture["osv_records"][cve] = {**fixture["osv_records"]["CVE-2099-2222222"], "id": cve}
+
+    result = lookup(fixture, cve)
+
+    assert result["cve_cna"]["status"] == "unresolved"
+    assert result["github"]["status"] == "not_found"
+    assert result["matches"][0]["sources"] == ["codescoring_cve", "osv_purl"]
+    assert result["lookup_status"] == "confirmed"
 
 
 def test_osv_only_source_finds_component(fixture):

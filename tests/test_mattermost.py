@@ -21,7 +21,8 @@ def example_result():
     finding["project"]["version_name"] = "60fa5ddd"
     discovery = {
         "CVE-2026-40894": {
-            "codescoring": {"status": "found", "severity": "medium"}, "cve_cna": {"status": "not_found"},
+            "codescoring": {"status": "found", "severity": "medium", "matches": [finding]},
+            "cve_cna": {"status": "not_found"},
             "matches": [finding],
         },
         "CVE-2099-9999999": {
@@ -41,7 +42,7 @@ def test_message_contains_cve_summary_and_links_to_the_package_and_asset():
     result = example_result()
     text = prepare_mattermost(result[0])
     for value in [
-        "CVE-2026-40894", "medium",
+        "CVE-2026-40894", "medium", "Поиск ` partial `",
         "🔴 Высокий приоритет", "opentelemetry.api 1.9.0", "example/orders-api", "1.15.3",
         "[Тык](https://dojo.example.org/asset/100)",
     ]:
